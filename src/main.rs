@@ -1,0 +1,160 @@
+use std::io::BufWriter;
+use std::process::ExitCode;
+
+use rainbow_emu::board::Trace;
+use rainbow_emu::system::{Config, System};
+
+const USAGE: &str = "\
+usage: rainbow-emu --firmware <file> [options]
+
+  --firmware <file>      firmware partition image (e.g. Firmware-4.3.1.1)
+  --disk <file>          raw disk image, held in memory (default: blank)
+  --blank-disk-mib <n>   size of the blank disk (default 64)
+  --board <rev>          0x50013 or 0x50014 (default 0x50014)
+  --cycles-per-us <n>    instructions per virtual microsecond (default 80)
+  --steps <n>            stop after n steps (default 300000000)
+  --until-screen         stop once the LCD has drawn a screen and gone quiet
+  --quiet-steps <n>      steps without LCD writes that count as quiet (default 5000000)
+  --trace <file>         write each device access to <file>
+  --trace-limit <n>      stop tracing after n device accesses
+  --screenshot <file>    write the LCD to <file> as PNG at the end
+  --quiet                do not report unimplemented accesses as they happen
+";
+
+struct Args {
+    firmware: String,
+    disk: Option<String>,
+    blank_mib: usize,
+    cfg: Config,
+    steps: u64,
+    until_screen: bool,
+    quiet_steps: u64,
+    trace: Option<String>,
+    trace_limit: u64,
+    screenshot: Option<String>,
+    quiet: bool,
+}
+
+fn parse_num(s: &str) -> Result<u64, String> {
+    let r = match s.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16),
+        None => s.replace('_', "").parse(),
+    };
+    r.map_err(|_| format!("not a number: {s}"))
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut a = Args {
+        firmware: String::new(),
+        disk: None,
+        blank_mib: 64,
+        cfg: Config::default(),
+        steps: 300_000_000,
+        until_screen: false,
+        quiet_steps: 5_000_000,
+        trace: None,
+        trace_limit: u64::MAX,
+        screenshot: None,
+        quiet: false,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        let mut val = || it.next().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--firmware" => a.firmware = val()?,
+            "--disk" => a.disk = Some(val()?),
+            "--blank-disk-mib" => a.blank_mib = parse_num(&val()?)? as usize,
+            "--board" => a.cfg.board_rev = parse_num(&val()?)? as u32,
+            "--cycles-per-us" => a.cfg.cycles_per_us = parse_num(&val()?)?.max(1),
+            "--steps" => a.steps = parse_num(&val()?)?,
+            "--until-screen" => a.until_screen = true,
+            "--quiet-steps" => a.quiet_steps = parse_num(&val()?)?,
+            "--trace" => a.trace = Some(val()?),
+            "--trace-limit" => a.trace_limit = parse_num(&val()?)?,
+            "--screenshot" => a.screenshot = Some(val()?),
+            "--quiet" => a.quiet = true,
+            "-h" | "--help" => return Err(String::new()),
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    if a.firmware.is_empty() {
+        return Err("--firmware is required".into());
+    }
+    if !matches!(a.cfg.board_rev, 0x0005_0013 | 0x0005_0014) {
+        eprintln!("warning: board revision {:#x} is not a 4G mono revision", a.cfg.board_rev);
+    }
+    Ok(a)
+}
+
+fn run(a: Args) -> Result<(), String> {
+    let firmware = std::fs::read(&a.firmware).map_err(|e| format!("{}: {e}", a.firmware))?;
+    let disk = match &a.disk {
+        Some(p) => std::fs::read(p).map_err(|e| format!("{p}: {e}"))?,
+        None => vec![0; a.blank_mib << 20],
+    };
+    let mut sys = System::new(&a.cfg, &firmware, disk)?;
+    sys.ctx.quiet = a.quiet;
+    if let Some(path) = &a.trace {
+        let f = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
+        sys.board.trace = Some(Trace {
+            out: Box::new(BufWriter::with_capacity(1 << 20, f)),
+            limit: a.trace_limit,
+            count: 0,
+        });
+    }
+
+    let started = std::time::Instant::now();
+    let stop = sys.run(a.steps, a.until_screen.then_some(a.quiet_steps));
+    let elapsed = started.elapsed();
+
+    if let Some(t) = sys.board.trace.as_mut() {
+        t.out.flush().map_err(|e| e.to_string())?;
+    }
+    if let Some(path) = &a.screenshot {
+        std::fs::write(path, rainbow_emu::screenshot_png(&sys)).map_err(|e| format!("{path}: {e}"))?;
+    }
+
+    use rainbow_emu::ctx::Core;
+    println!("stopped: {}", stop.describe());
+    println!(
+        "steps: {}  virtual time: {:.3} s  host time: {:.2} s",
+        sys.steps,
+        sys.ctx.cycles as f64 / sys.ctx.cycles_per_us as f64 / 1e6,
+        elapsed.as_secs_f64()
+    );
+    println!("pc: CPU {:#010x}  COP {:#010x}", sys.pc(Core::Cpu), sys.pc(Core::Cop));
+    println!("LCD writes: {}", sys.board.lcd.writes);
+    if let Some(t) = &sys.board.trace {
+        println!("device accesses: {}", t.count);
+    }
+    let unimpl: Vec<_> = sys.ctx.unimplemented_accesses().collect();
+    if !unimpl.is_empty() {
+        println!("unimplemented accesses ({}):", unimpl.len());
+        for (dev, off, kind) in unimpl {
+            println!("  {kind:?} {dev} +{off:#x}");
+        }
+    }
+    Ok(())
+}
+
+use std::io::Write;
+
+fn main() -> ExitCode {
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(e) => {
+            if !e.is_empty() {
+                eprintln!("error: {e}\n");
+            }
+            eprint!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

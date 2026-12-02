@@ -1,0 +1,236 @@
+diff --git a/clicky-core/src/sys/ipod4g/hle_bootloader/mod.rs b/clicky-core/src/sys/ipod4g/hle_bootloader/mod.rs
+index c4153cd..2a03e07 100644
+--- a/clicky-core/src/sys/ipod4g/hle_bootloader/mod.rs
++++ b/clicky-core/src/sys/ipod4g/hle_bootloader/mod.rs
+@@ -68,6 +68,8 @@ pub(super) fn run_hle_bootloader(
+     const SYSINFO_PTR: u32 = 0x4001_7f1c;
+     const SYSINFO_LOC: u32 = 0x4000_ff18;
+     ipod.devices.w32(SYSINFO_PTR, SYSINFO_LOC).unwrap(); // pointer to sysinfo
++    // rainbow: RetailOS 3.1.1 checks for an 'IsyS' tag in the word before the pointer
++    ipod.devices.w32(SYSINFO_PTR - 4, u32::from_le_bytes(*b"IsyS")).unwrap();
+     ipod.devices.soc.fastram.bulk_write(
+         SYSINFO_LOC - 0x4000_0000,
+         // FIXME?: this will break on big-endian systems
+diff --git a/clicky-core/src/sys/ipod4g/mod.rs b/clicky-core/src/sys/ipod4g/mod.rs
+index 3358d01..606f481 100644
+--- a/clicky-core/src/sys/ipod4g/mod.rs
++++ b/clicky-core/src/sys/ipod4g/mod.rs
+@@ -16,6 +16,7 @@ use crate::memory::{MemAccess, Memory, armv4t_adaptor::MemoryAdapter};
+ use crate::signal::{self, gpio, irq};
+ 
+ mod gdb;
++mod trace;
+ mod hle_bootloader;
+ 
+ use crate::sys::{BootKind, System};
+@@ -68,6 +69,11 @@ pub struct Ipod4g {
+     reset_requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
+ 
+     executor: Executor,
++
++    trace: Option<std::fs::File>,
++    trace_buf: Vec<u8>,
++    icount: u64,
++    stop_at: Option<u64>,
+ }
+ 
+ /// Helper function for calling vectors of EVP
+@@ -123,6 +129,11 @@ impl Ipod4g {
+             reset_requested: Default::default(),
+ 
+             executor,
++
++            trace: std::env::var("CLICKY_TRACE").ok().map(|p| std::fs::File::create(p).unwrap()),
++            trace_buf: Vec::new(),
++            icount: 0,
++            stop_at: std::env::var("CLICKY_STOP").ok().map(|s| s.parse().unwrap()),
+         };
+ 
+         sys.reset_requested = sys.devices.soc.devcon.reset_requested();
+@@ -224,6 +235,17 @@ impl Ipod4g {
+             .swap(false, std::sync::atomic::Ordering::SeqCst)
+         {
+             info!("system reset requested");
++            if let Some(f) = self.trace.as_mut() {
++                use std::io::Write;
++                let _ = writeln!(self.trace_buf, "RESET at {}\nCPU {:#x?}\nCOP {:#x?}\ncpucon {:#x?}", self.icount, self.cpu, self.cop, self.devices.soc.cpucon);
++                let sp = self.cpu.reg_get(armv4t_emu::Mode::Supervisor, reg::SP);
++                for i in 0..96u32 {
++                    let v = self.devices.r32(sp + i * 4).unwrap_or(0);
++                    let _ = writeln!(self.trace_buf, "stack {:08x}: {:08x}", sp + i * 4, v);
++                }
++                f.write_all(&self.trace_buf).unwrap();
++                self.trace_buf.clear();
++            }
+             self.warm_reset();
+             return Ok(true);
+         }
+@@ -245,11 +267,48 @@ impl Ipod4g {
+             devices.soc.memcon.set_cpuid(*cpuid);
+             devices.soc.mailbox.set_cpuid(*cpuid);
+ 
+-            let mut sniffer = MemSniffer::new(devices, sniff_memory.0, |access| {
+-                sniff_memory.1(*cpuid, access)
+-            });
+-            let mut mem = MemoryAdapter::new(&mut sniffer);
+-            cpu.step(&mut mem);
++            let pc_before = cpu.reg_get(cpu.mode(), reg::PC);
++            let tracing = self.trace.is_some();
++            if tracing {
++                thread_local! { static PCS: Vec<u32> = std::env::var("CLICKY_PCS").map(|s| s.split(',').map(|x| u32::from_str_radix(x.trim_start_matches("0x"), 16).unwrap()).collect()).unwrap_or_default(); }
++                if PCS.with(|p| p.contains(&pc_before)) {
++                    use std::io::Write;
++                    let m = cpu.mode();
++                    let _ = writeln!(self.trace_buf, "EXEC {} {:08x} r0={:08x} r1={:08x} r2={:08x} lr={:08x}", cpuid, pc_before, cpu.reg_get(m, 0), cpu.reg_get(m, 1), cpu.reg_get(m, 2), cpu.reg_get(m, reg::LR));
++                }
++            }
++            let mut mem_exc;
++            if tracing {
++                let mut tm = trace::TraceMem {
++                    board: devices,
++                    out: &mut self.trace_buf,
++                    prefix: format!("{} {:08x}", cpuid, pc_before),
++                    suffix: match cpu.mode() {
++                        armv4t_emu::Mode::User => "usr",
++                        armv4t_emu::Mode::Fiq => "fiq",
++                        armv4t_emu::Mode::Irq => "irq",
++                        armv4t_emu::Mode::Supervisor => "svc",
++                        armv4t_emu::Mode::Abort => "abt",
++                        armv4t_emu::Mode::Undefined => "und",
++                        armv4t_emu::Mode::System => "sys",
++                        #[allow(unreachable_patterns)]
++                        _ => "???",
++                    },
++                };
++                let mut mem = MemoryAdapter::new(&mut tm);
++                cpu.step(&mut mem);
++                mem_exc = mem.exception.take();
++            } else {
++                let mut sniffer = MemSniffer::new(&mut *devices, sniff_memory.0, |access| {
++                    sniff_memory.1(*cpuid, access)
++                });
++                let mut mem = MemoryAdapter::new(&mut sniffer);
++                cpu.step(&mut mem);
++                mem_exc = mem.exception.take();
++            }
++            self.icount += 1;
++            struct Shim { exception: Option<(MemAccess, crate::error::MemException)> }
++            let mut mem = Shim { exception: mem_exc.take() };
+             if let Some((access, e)) = mem.exception.take() {
+                 e.resolve(
+                     "MMIO",
+@@ -269,6 +328,31 @@ impl Ipod4g {
+             devices.soc.apb_dma.complete_transfer(xfer);
+         }
+ 
++        if let Some(f) = self.trace.as_mut() {
++            if self.trace_buf.len() > 1 << 20 {
++                use std::io::Write;
++                f.write_all(&self.trace_buf).unwrap();
++                self.trace_buf.clear();
++            }
++        }
++        if let Some(stop) = self.stop_at {
++            if self.icount >= stop {
++                use std::io::Write;
++                if let Some(f) = self.trace.as_mut() {
++                    f.write_all(&self.trace_buf).unwrap();
++                    f.flush().unwrap();
++                }
++                let mut fb = Vec::new();
++                let (w, h) = (self.render_callback())(&mut fb);
++                let path = std::env::var("CLICKY_TRACE").unwrap_or("clicky".into()) + ".lcd.pgm";
++                let mut out = format!("P5\n{} {}\n255\n", w, h).into_bytes();
++                out.extend(fb.iter().map(|p| (*p & 0xff) as u8));
++                std::fs::write(path, out).unwrap();
++                eprintln!("CLICKY_STOP reached at {} instructions", self.icount);
++                std::process::exit(0);
++            }
++        }
++
+         if self.skip_irq_check {
+             return Ok(true);
+         }
+diff --git a/clicky-core/src/sys/ipod4g/trace.rs b/clicky-core/src/sys/ipod4g/trace.rs
+new file mode 100644
+index 0000000..c3d1f56
+--- /dev/null
++++ b/clicky-core/src/sys/ipod4g/trace.rs
+@@ -0,0 +1,65 @@
++//! Local-only device-access trace used as the reference for rainbow-emu.
++//! Enabled with CLICKY_TRACE=<file>; CLICKY_STOP=<instructions> stops the run
++//! and writes the LCD to <file>.lcd.pgm.
++
++use std::io::Write;
++
++use crate::error::{MemException, MemResult};
++use crate::memory::{MemAccessKind, Memory};
++
++use super::Ipod4gBoard;
++
++pub fn is_device(phys: u32) -> bool {
++    !(0x1000_0000..=0x11ff_ffff).contains(&phys) && !(0x4000_0000..=0x4001_7fff).contains(&phys)
++}
++
++pub struct TraceMem<'a> {
++    pub board: &'a mut Ipod4gBoard,
++    pub out: &'a mut Vec<u8>,
++    pub prefix: String,
++    pub suffix: &'static str,
++}
++
++macro_rules! tr_r {
++    ($fn:ident, $t:ty, $w:literal) => {
++        fn $fn(&mut self, addr: u32) -> MemResult<$t> {
++            let (phys, _) = self.board.soc.memcon.virt_to_phys(addr, MemAccessKind::Read);
++            let res = self.board.$fn(addr);
++            if is_device(phys) {
++                let v: u64 = match &res {
++                    Ok(v) => *v as u64,
++                    Err(MemException::StubRead(_, v)) => *v as u64,
++                    Err(_) => 0,
++                };
++                let _ = writeln!(self.out, "{} R{} {:08x} {:x} {}", self.prefix, $w, phys, v, self.suffix);
++            }
++            res
++        }
++    };
++}
++macro_rules! tr_w {
++    ($fn:ident, $t:ty, $w:literal) => {
++        fn $fn(&mut self, addr: u32, val: $t) -> MemResult<()> {
++            let (phys, _) = self.board.soc.memcon.virt_to_phys(addr, MemAccessKind::Write);
++            if is_device(phys) {
++                let _ = writeln!(self.out, "{} W{} {:08x} {:x} {}", self.prefix, $w, phys, val, self.suffix);
++            }
++            self.board.$fn(addr, val)
++        }
++    };
++}
++
++impl Memory for TraceMem<'_> {
++    tr_r!(r8, u8, 8);
++    tr_r!(r16, u16, 16);
++    tr_r!(r32, u32, 32);
++    tr_w!(w8, u8, 8);
++    tr_w!(w16, u16, 16);
++    tr_w!(w32, u32, 32);
++    fn x16(&mut self, a: u32) -> MemResult<u16> {
++        self.board.x16(a)
++    }
++    fn x32(&mut self, a: u32) -> MemResult<u32> {
++        self.board.x32(a)
++    }
++}
+diff --git a/clicky-desktop/src/main.rs b/clicky-desktop/src/main.rs
+index 63acccd..7568612 100644
+--- a/clicky-desktop/src/main.rs
++++ b/clicky-desktop/src/main.rs
+@@ -316,6 +316,7 @@ fn main() -> DynResult<()> {
+             );
+         } else {
+             info!("No GUI selected, running in headless mode!");
++            let _ = kill_ui_rx.recv();
+         }
+     };
+ 
