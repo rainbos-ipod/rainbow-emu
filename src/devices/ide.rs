@@ -2,6 +2,9 @@
 //! in memory. PIO and the controller's DMA engine are modelled; the drive
 //! takes a fixed number of steps per sector, as in clicky.
 
+use std::collections::BTreeSet;
+use std::io::{Seek, SeekFrom, Write};
+
 use crate::ctx::{Access, Ctx};
 use crate::devices::Dev;
 
@@ -35,8 +38,8 @@ enum State {
 
 pub struct Drive {
     pub image: Vec<u8>,
-    /// Sectors written since start-up, for E1's write-back.
-    pub dirty: bool,
+    /// Sectors written since the last write-back.
+    dirty: BTreeSet<u64>,
     state: State,
     pos: u64,
     remaining: usize,
@@ -60,7 +63,7 @@ impl Drive {
     pub fn new(image: Vec<u8>) -> Drive {
         Drive {
             image,
-            dirty: false,
+            dirty: BTreeSet::new(),
             state: State::Idle,
             pos: 0,
             remaining: 0,
@@ -79,6 +82,25 @@ impl Drive {
             irq: false,
             dmarq: false,
         }
+    }
+
+    /// Writes the sectors written since the last write-back into `out` at
+    /// their own offsets, one contiguous run at a time, and returns how many
+    /// there were. After an error, every sector stays due for the next one.
+    pub fn write_back<W: Write + Seek>(&mut self, out: &mut W) -> std::io::Result<usize> {
+        let count = self.dirty.len();
+        let mut sectors = self.dirty.iter().copied().peekable();
+        while let Some(first) = sectors.next() {
+            let mut last = first;
+            while sectors.peek() == Some(&(last + 1)) {
+                last = sectors.next().unwrap();
+            }
+            out.seek(SeekFrom::Start(first * 512))?;
+            out.write_all(&self.image[(first * 512) as usize..((last + 1) * 512) as usize])?;
+        }
+        out.flush()?;
+        self.dirty.clear();
+        Ok(count)
     }
 
     fn sectors(&self) -> u64 {
@@ -127,7 +149,7 @@ impl Drive {
         let start = (self.pos * 512) as usize;
         if let Some(s) = self.image.get_mut(start..start + 512) {
             s.copy_from_slice(&self.buf);
-            self.dirty = true;
+            self.dirty.insert(self.pos);
         }
         self.pos += 1;
     }
@@ -536,5 +558,33 @@ mod tests {
         assert_eq!(words, 256);
         assert_eq!(e.r32(&mut ctx, 0x400) & DMA_DONE, DMA_DONE);
         assert!(e.drive.irq);
+    }
+
+    #[test]
+    fn write_back_writes_only_the_sectors_the_firmware_wrote() {
+        let mut ctx = Ctx::new(80);
+        let mut e = Eide::new(vec![0; 4 * 512]);
+        // WRITE SECTORS, one sector at LBA 2, by PIO.
+        e.w32(&mut ctx, 0x1e8, 1);
+        e.w32(&mut ctx, 0x1ec, 2);
+        e.w32(&mut ctx, 0x1f8, 0x40);
+        e.w32(&mut ctx, 0x1fc, 0x30);
+        for _ in 0..10_000 {
+            e.drive.tick();
+        }
+        for _ in 0..256 {
+            e.w32(&mut ctx, 0x1e0, 0x5a5a);
+        }
+        for _ in 0..10_000 {
+            e.drive.tick();
+        }
+
+        let mut file = std::io::Cursor::new(vec![0x11; 4 * 512]);
+        assert_eq!(e.drive.write_back(&mut file).unwrap(), 1);
+        let file = file.into_inner();
+        assert!(file[..1024].iter().all(|&b| b == 0x11));
+        assert!(file[1024..1536].iter().all(|&b| b == 0x5a));
+        assert!(file[1536..].iter().all(|&b| b == 0x11));
+        assert_eq!(e.drive.write_back(&mut std::io::Cursor::new(vec![])).unwrap(), 0);
     }
 }

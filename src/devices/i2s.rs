@@ -1,0 +1,123 @@
+//! The I2S controller's output side. Its 16-slot FIFO drains one frame per
+//! sample period of virtual time at 44.1 kHz, as in clicky, and asks APB DMA
+//! for more when enough slots are free. The samples are counted, not played.
+
+use std::collections::VecDeque;
+
+use crate::ctx::{Access, Ctx};
+use crate::devices::Dev;
+
+const FIFO_SLOTS: usize = 16;
+const SAMPLE_RATE: u64 = 44_100;
+
+const CONTROL_RESET: u32 = 1 << 31;
+const CONTROL_FIFO1_TX: u32 = 1 << 29;
+/// The two FIFO full/empty counts in the FIFO control register do not stick.
+const FIFO_SCR_READ_ONLY: u32 = 0x3f << 24 | 0x3f << 16;
+
+pub struct I2s {
+    control: u32,
+    timing: u32,
+    fifo_scr: u32,
+    fifo: VecDeque<u32>,
+    /// Cycle the drain clock counts from, and frames drained since then.
+    drain_epoch: u64,
+    drained_since_epoch: u64,
+    /// The DMA request line: enough slots are free.
+    pub drq: bool,
+    /// Frames the FIFO has played out since start-up.
+    pub frames_played: u64,
+}
+
+impl I2s {
+    pub fn new() -> I2s {
+        let mut i2s = I2s {
+            control: 0,
+            // clicky's reset value: channel_bit_cnt 0x1f.
+            timing: 0x1f,
+            fifo_scr: 0,
+            fifo: VecDeque::with_capacity(FIFO_SLOTS),
+            drain_epoch: 0,
+            drained_since_epoch: 0,
+            drq: false,
+            frames_played: 0,
+        };
+        i2s.update_drq();
+        i2s
+    }
+
+    pub fn tick(&mut self, ctx: &Ctx) {
+        if self.control & CONTROL_FIFO1_TX == 0 || self.fifo.is_empty() {
+            return;
+        }
+        let hz = ctx.cycles_per_us * 1_000_000;
+        let due = (ctx.cycles - self.drain_epoch) * SAMPLE_RATE / hz - self.drained_since_epoch;
+        if due == 0 {
+            return;
+        }
+        let n = (due as usize).min(self.fifo.len());
+        if due as usize > self.fifo.len() {
+            // An underrun: start the clock again from now.
+            self.drain_epoch = ctx.cycles;
+            self.drained_since_epoch = 0;
+        } else {
+            self.drained_since_epoch += due;
+        }
+        self.fifo.drain(..n);
+        self.frames_played += n as u64;
+        self.update_drq();
+    }
+
+    fn update_drq(&mut self) {
+        let attention = match self.fifo_scr & 3 {
+            0 => 1,
+            1 => 4,
+            2 => 8,
+            _ => 12,
+        };
+        self.drq = FIFO_SLOTS - self.fifo.len() >= attention;
+    }
+}
+
+impl Dev for I2s {
+    fn name(&self) -> &'static str {
+        "i2s"
+    }
+
+    fn r32(&mut self, ctx: &mut Ctx, off: u32) -> u32 {
+        match off {
+            0x00 => self.control,
+            0x08 => self.timing,
+            0x0c => self.fifo_scr,
+            _ => {
+                ctx.unimplemented("i2s", off, Access::Read);
+                0
+            }
+        }
+    }
+
+    fn w32(&mut self, ctx: &mut Ctx, off: u32, val: u32) {
+        match off {
+            0x00 => {
+                self.control = val;
+                if val & CONTROL_RESET != 0 {
+                    self.fifo.clear();
+                    self.update_drq();
+                }
+            }
+            0x08 => self.timing = val,
+            0x0c => {
+                self.fifo_scr = val & !FIFO_SCR_READ_ONLY;
+                self.update_drq();
+            }
+            0x40 => {
+                // A full FIFO drops the sample, as clicky does.
+                if self.fifo.len() < FIFO_SLOTS {
+                    self.fifo.push_back(val);
+                }
+                self.update_drq();
+            }
+            _ => ctx.unimplemented("i2s", off, Access::Write),
+        }
+    }
+}
