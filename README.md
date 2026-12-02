@@ -27,7 +27,22 @@ target/release/rainbow-emu --firmware Firmware-4.3.1.1 --until-screen --quiet-st
 `--disk` the drive is a blank 64 MiB image held in memory. `--help` lists every option.
 
 On a blank disk, stock 3.1.1 draws the first-boot Language menu after 69,042,176 steps, 2.9 s of virtual time,
-in about 2 s on an M-series Mac.
+in about 2 s on an M-series Mac. Left alone for about a minute of virtual time, it switches to the full-screen
+"Charging" battery, the idle screen on external power. A disk with a library behaves the same way.
+
+## Counting instructions
+
+`examples/pc_count.rs` counts how often instructions at chosen addresses execute, until the probes in ticket 0041
+replace it. The firmware runs from the memory controller's alias at address 0, so the addresses are image
+offsets: `0xb6930`, not `0x100b6930`.
+
+```sh
+cargo run --release --example pc_count -- --firmware Firmware-4.3.1.1 --disk lib100.img \
+    --pc 0xb68c0 --pc 0xb6930 --steps 120000000 --dump-disk after.img
+```
+
+`--dump-disk` writes the disk as the firmware left it. Ticket 0042 uses `0xb68c0` (the importer reads an `mhit`
+header) and `0xb6930` (it accepts the track) to check that stock 3.1.1 imports a generated library.
 
 ## Tests
 
