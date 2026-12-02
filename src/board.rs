@@ -1,0 +1,329 @@
+//! The iPod 4G board: SDRAM, the PP5020's fast RAM and devices, and the
+//! routing of each access through the accessing core's memory controller.
+
+use std::io::Write;
+
+use crate::ctx::{Core, Ctx};
+use crate::devices::cpucon::CpuCon;
+use crate::devices::firewire::Firewire;
+use crate::devices::flash::Flash;
+use crate::devices::gpio::{mirror_write, GpioBlock};
+use crate::devices::i2c::{I2c, Pcf50605, Wm8975};
+use crate::devices::ide::Eide;
+use crate::devices::intcon::{IntCon, Lines};
+use crate::devices::lcd::MonoLcd;
+use crate::devices::memcon::{alias_sdram, Kind, MemCon};
+use crate::devices::misc::{CacheCon, CpuIdReg, DevCon, Evp, Mailbox, PpCon, Serial};
+use crate::devices::opto::Opto;
+use crate::devices::timers::{CfgTimer, Rtc, UsecTimer};
+use crate::devices::{Dev, RegFile, Zero};
+use crate::ctx::Event;
+
+pub const SDRAM_BASE: u32 = 0x1000_0000;
+pub const SDRAM_SIZE: usize = 32 << 20;
+pub const IRAM_BASE: u32 = 0x4000_0000;
+pub const IRAM_SIZE: usize = 96 << 10;
+/// clicky fills RAM with '-' so stray reads of uninitialised memory stand out.
+pub const RAM_FILL: u8 = b'-';
+
+pub struct Board {
+    pub sdram: Vec<u8>,
+    pub iram: Vec<u8>,
+    pub flash: Flash,
+    pub memcon: [MemCon; 2],
+    pub cachecon: CacheCon,
+    pub evp: Evp,
+    cpuid: CpuIdReg,
+    pub cpucon: CpuCon,
+    pub mailbox: Mailbox,
+    pub intcon: IntCon,
+    pub timer1: CfgTimer,
+    pub timer2: CfgTimer,
+    usec: UsecTimer,
+    rtc: Rtc,
+    devcon: DevCon,
+    ppcon: PpCon,
+    pub gpio: [GpioBlock; 3],
+    i2c: I2c,
+    pub opto: Opto,
+    pub lcd: MonoLcd,
+    pub eide: Eide,
+    firewire: Firewire,
+    pub serial: [Serial; 2],
+    ahb_dma: RegFile,
+    apb_dma: RegFile,
+    i2s: RegFile,
+    tv: RegFile,
+    pwm: RegFile,
+    usb: RegFile,
+    unknown: Zero,
+    pub trace: Option<Trace>,
+}
+
+pub struct Trace {
+    pub out: Box<dyn Write>,
+    /// Stop writing after this many device accesses.
+    pub limit: u64,
+    pub count: u64,
+}
+
+pub enum Width {
+    W8,
+    W16,
+    W32,
+}
+
+enum Target<'a> {
+    Dev(&'a mut dyn Dev, u32),
+    IntCon(u32),
+    GpioMirror(usize, u32),
+    Sdram(usize),
+    Iram(usize),
+    Unmapped,
+}
+
+impl Board {
+    pub fn new(board_rev: u32, rtc_epoch: u64, disk: Vec<u8>) -> Board {
+        let mut i2c = I2c::new();
+        i2c.attach(0x08, Box::new(Pcf50605::new(rtc_epoch)));
+        i2c.attach(0x1a, Box::new(Wm8975));
+        let mut gpio = [GpioBlock::new("gpio-abcd"), GpioBlock::new("gpio-efgh"), GpioBlock::new("gpio-ijkl")];
+        // Hold is GPIO A5, active low: high means the switch is off.
+        gpio[0].set_input(5, true);
+        Board {
+            sdram: vec![RAM_FILL; SDRAM_SIZE],
+            iram: vec![RAM_FILL; IRAM_SIZE],
+            flash: Flash::new(board_rev),
+            memcon: [MemCon::new(), MemCon::new()],
+            cachecon: CacheCon::default(),
+            evp: Evp::new(),
+            cpuid: CpuIdReg,
+            cpucon: CpuCon::default(),
+            mailbox: Mailbox::default(),
+            intcon: IntCon::default(),
+            timer1: CfgTimer::new("timer1", Event::Timer1),
+            timer2: CfgTimer::new("timer2", Event::Timer2),
+            usec: UsecTimer,
+            rtc: Rtc::default(),
+            devcon: DevCon::default(),
+            ppcon: PpCon::default(),
+            gpio,
+            i2c,
+            opto: Opto::new(),
+            lcd: MonoLcd::new(),
+            eide: Eide::new(disk),
+            firewire: Firewire::new(),
+            serial: [Serial::default(), Serial::default()],
+            ahb_dma: RegFile::new("ahb-dma", 0x2000),
+            apb_dma: RegFile::new("apb-dma", 0x2000),
+            i2s: RegFile::new("i2s", 0x100),
+            tv: RegFile::new("tv-out?", 0x100),
+            pwm: RegFile::new("pwm", 0x40),
+            usb: RegFile::new("usb", 0x200),
+            unknown: Zero("unknown"),
+            trace: None,
+        }
+    }
+
+    /// Interrupt sources currently asserting, per core.
+    pub fn lines(&self) -> Lines {
+        let shared = (self.timer1.irq as u64)
+            | (self.timer2.irq as u64) << 1
+            | (self.eide.drive.irq as u64) << 23
+            | (self.gpio[0].irq() as u64) << 32
+            | (self.gpio[1].irq() as u64) << 33
+            | (self.gpio[2].irq() as u64) << 34
+            | (self.opto.irq as u64) << 40;
+        Lines {
+            cpu: shared | (self.mailbox.cpu_irq as u64) << 4,
+            cop: shared | (self.mailbox.cop_irq as u64) << 4,
+        }
+    }
+
+    fn route(&mut self, core: Core, phys: u32) -> Target<'_> {
+        use Target::Dev as D;
+        match phys {
+            0x1000_0000..=0x11ff_ffff => Target::Sdram((phys - SDRAM_BASE) as usize),
+            0x4000_0000..=0x4001_7fff => Target::Iram((phys - IRAM_BASE) as usize),
+            0x0000_0000..=0x000f_ffff => D(&mut self.flash, phys),
+            0x6000_0000..=0x6000_0fff => D(&mut self.cpuid, phys - 0x6000_0000),
+            0x6000_1000..=0x6000_102f => D(&mut self.mailbox, phys - 0x6000_1000),
+            0x6000_4000..=0x6000_41ff | 0x6400_4000..=0x6400_41ff => Target::IntCon(phys & 0x1ff),
+            0x6000_5000..=0x6000_5007 => D(&mut self.timer1, phys - 0x6000_5000),
+            0x6000_5008..=0x6000_500f => D(&mut self.timer2, phys - 0x6000_5008),
+            0x6000_5010..=0x6000_5013 => D(&mut self.usec, phys - 0x6000_5010),
+            0x6000_5014..=0x6000_5017 => D(&mut self.rtc, phys - 0x6000_5014),
+            0x6000_6000..=0x6000_6fff => D(&mut self.devcon, phys - 0x6000_6000),
+            0x6000_7000..=0x6000_7fff => D(&mut self.cpucon, phys - 0x6000_7000),
+            0x6000_8000..=0x6000_9fff => D(&mut self.ahb_dma, phys - 0x6000_8000),
+            0x6000_a000..=0x6000_bfff => D(&mut self.apb_dma, phys - 0x6000_a000),
+            0x6000_c000..=0x6000_cfff => D(&mut self.cachecon, phys - 0x6000_c000),
+            0x6000_d000..=0x6000_d07f => D(&mut self.gpio[0], phys - 0x6000_d000),
+            0x6000_d080..=0x6000_d0ff => D(&mut self.gpio[1], phys - 0x6000_d080),
+            0x6000_d100..=0x6000_d17f => D(&mut self.gpio[2], phys - 0x6000_d100),
+            0x6000_d800..=0x6000_d97f => {
+                let o = phys - 0x6000_d800;
+                Target::GpioMirror((o / 0x80) as usize, o % 0x80)
+            }
+            0x6000_f000..=0x6000_f01f | 0x6000_f100..=0x6000_f11f => D(&mut self.evp, phys & 0x1f),
+            0x7000_0000..=0x7000_1fff => D(&mut self.ppcon, phys - 0x7000_0000),
+            0x7000_2800..=0x7000_28ff => D(&mut self.i2s, phys - 0x7000_2800),
+            0x7000_2c00..=0x7000_2cff => D(&mut self.tv, phys - 0x7000_2c00),
+            0x7000_3000..=0x7000_301f => D(&mut self.lcd, phys - 0x7000_3000),
+            0x7000_6000..=0x7000_603f => D(&mut self.serial[0], phys - 0x7000_6000),
+            0x7000_6040..=0x7000_607f => D(&mut self.serial[1], phys - 0x7000_6040),
+            0x7000_a000..=0x7000_a03f => D(&mut self.pwm, phys - 0x7000_a000),
+            0x7000_c000..=0x7000_c0ff => D(&mut self.i2c, phys - 0x7000_c000),
+            0x7000_c100..=0x7000_c1ff => D(&mut self.opto, phys - 0x7000_c100),
+            0xc300_0000..=0xc300_0fff => D(&mut self.eide, phys - 0xc300_0000),
+            0xc500_0000..=0xc500_01ff => D(&mut self.usb, phys - 0xc500_0000),
+            0xc600_0000..=0xc600_01ff => D(&mut self.firewire, phys - 0xc600_0000),
+            0xf000_0000..=0xf000_ffff => D(&mut self.memcon[core.idx()], phys - 0xf000_0000),
+            // Registers clicky stubs without knowing their purpose: an
+            // interrupt-related block, what may be a memory arbiter's priority
+            // matrix, flash controller words, and PP5002 UART addresses that
+            // iPodLinux touches.
+            0x6000_1038 | 0x6000_111c | 0x6000_1128 | 0x6000_1138 | 0x6000_3000..=0x6000_30ff | 0x7000_3800
+            | 0xc031_b1d8 | 0xc031_b1e8 | 0xffff_fe00..=0xffff_ffff | 0xc000_6000..=0xc000_6060 => {
+                D(&mut self.unknown, phys)
+            }
+            _ => Target::Unmapped,
+        }
+    }
+
+    fn trace(&mut self, ctx: &Ctx, write: bool, width: &Width, phys: u32, val: u32) {
+        if let Some(t) = self.trace.as_mut() {
+            t.count += 1;
+            if t.count <= t.limit {
+                let w = match width {
+                    Width::W8 => 8,
+                    Width::W16 => 16,
+                    Width::W32 => 32,
+                };
+                let _ = writeln!(
+                    t.out,
+                    "{} {:08x} {}{} {:08x} {:x} {}",
+                    ctx.core.name(),
+                    ctx.pc,
+                    if write { 'W' } else { 'R' },
+                    w,
+                    phys,
+                    val,
+                    ctx.mode
+                );
+            }
+        }
+    }
+
+    pub fn read(&mut self, ctx: &mut Ctx, addr: u32, width: Width, kind: Kind) -> u32 {
+        let mut addr = addr;
+        if kind == Kind::Read && addr < 0x1f && self.cachecon.local_evt {
+            addr |= 0x6000_f100;
+        }
+        let phys = self.memcon[ctx.core.idx()].translate(addr, kind);
+        let val = match self.route(ctx.core, phys) {
+            Target::Sdram(o) => return ram_read(&self.sdram, o, &width),
+            Target::Iram(o) => return ram_read(&self.iram, o, &width),
+            Target::Dev(d, o) => match width {
+                Width::W8 => d.r8(ctx, o) as u32,
+                Width::W16 => d.r16(ctx, o) as u32,
+                Width::W32 => d.r32(ctx, o),
+            },
+            Target::IntCon(o) => {
+                let lines = self.lines();
+                if o & 3 == 0 {
+                    let v = self.intcon.r32(ctx, o, lines);
+                    match width {
+                        Width::W8 => v & 0xff,
+                        Width::W16 => v & 0xffff,
+                        Width::W32 => v,
+                    }
+                } else {
+                    ctx.unimplemented("intcon", o, crate::ctx::Access::Read);
+                    0
+                }
+            }
+            Target::GpioMirror(_, o) => {
+                ctx.unimplemented("gpio-mirror", o, crate::ctx::Access::Read);
+                0
+            }
+            Target::Unmapped => {
+                ctx.unimplemented("unmapped", phys, crate::ctx::Access::Read);
+                0
+            }
+        };
+        if kind != Kind::Execute {
+            self.trace(ctx, false, &width, phys, val);
+        }
+        val
+    }
+
+    pub fn write(&mut self, ctx: &mut Ctx, addr: u32, width: Width, val: u32) {
+        let phys = self.memcon[ctx.core.idx()].translate(addr, Kind::Write);
+        match self.route(ctx.core, phys) {
+            Target::Sdram(o) => return ram_write(&mut self.sdram, o, &width, val),
+            Target::Iram(o) => return ram_write(&mut self.iram, o, &width, val),
+            _ => {}
+        }
+        self.trace(ctx, true, &width, phys, val);
+        match self.route(ctx.core, phys) {
+            Target::Dev(d, o) => match width {
+                Width::W8 => d.w8(ctx, o, val as u8),
+                Width::W16 => d.w16(ctx, o, val as u16),
+                Width::W32 => d.w32(ctx, o, val),
+            },
+            Target::IntCon(o) if o & 3 == 0 => self.intcon.w32(ctx, o, val),
+            Target::IntCon(o) => ctx.unimplemented("intcon", o, crate::ctx::Access::Write),
+            Target::GpioMirror(b, o) => mirror_write(&mut self.gpio[b], ctx, o, val),
+            Target::Unmapped => ctx.unimplemented("unmapped", phys, crate::ctx::Access::Write),
+            Target::Sdram(_) | Target::Iram(_) => unreachable!(),
+        }
+    }
+
+    /// A DMA access by physical address, bypassing the memory controllers.
+    pub fn dma_read16(&mut self, addr: u32) -> u16 {
+        match self.route(Core::Cpu, alias_sdram(addr)) {
+            Target::Sdram(o) => ram_read(&self.sdram, o, &Width::W16) as u16,
+            Target::Iram(o) => ram_read(&self.iram, o, &Width::W16) as u16,
+            _ => 0,
+        }
+    }
+
+    pub fn dma_write16(&mut self, addr: u32, val: u16) {
+        match self.route(Core::Cpu, alias_sdram(addr)) {
+            Target::Sdram(o) => ram_write(&mut self.sdram, o, &Width::W16, val as u32),
+            Target::Iram(o) => ram_write(&mut self.iram, o, &Width::W16, val as u32),
+            _ => {}
+        }
+    }
+}
+
+#[inline]
+fn ram_read(mem: &[u8], o: usize, width: &Width) -> u32 {
+    match width {
+        Width::W8 => mem[o] as u32,
+        Width::W16 => {
+            let o = o & !1;
+            u16::from_le_bytes([mem[o], mem[o + 1]]) as u32
+        }
+        Width::W32 => {
+            let o = o & !3;
+            u32::from_le_bytes([mem[o], mem[o + 1], mem[o + 2], mem[o + 3]])
+        }
+    }
+}
+
+#[inline]
+fn ram_write(mem: &mut [u8], o: usize, width: &Width, val: u32) {
+    match width {
+        Width::W8 => mem[o] = val as u8,
+        Width::W16 => {
+            let o = o & !1;
+            mem[o..o + 2].copy_from_slice(&(val as u16).to_le_bytes());
+        }
+        Width::W32 => {
+            let o = o & !3;
+            mem[o..o + 4].copy_from_slice(&val.to_le_bytes());
+        }
+    }
+}
