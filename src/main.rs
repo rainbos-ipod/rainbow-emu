@@ -1,7 +1,7 @@
 use std::io::BufWriter;
 use std::process::ExitCode;
 
-use rainbow_emu::board::Trace;
+use rainbow_emu::board::{Power, Trace};
 use rainbow_emu::system::{Config, System};
 
 const USAGE: &str = "\
@@ -10,7 +10,11 @@ usage: rainbow-emu --firmware <file> [options]
   --firmware <file>      firmware partition image (e.g. Firmware-4.3.1.1)
   --disk <file>          raw disk image, held in memory (default: blank)
   --blank-disk-mib <n>   size of the blank disk (default 64)
+  --write-back           when the run ends, write the sectors the firmware wrote
+                         into the --disk file
+  --save-disk <file>     when the run ends, write the whole disk to <file>
   --board <rev>          0x50013 or 0x50014 (default 0x50014)
+  --power <source>       battery, firewire or usb (default battery)
   --cycles-per-us <n>    instructions per virtual microsecond (default 80)
   --steps <n>            stop after n steps (default 300000000)
   --until-screen         stop once the LCD has drawn a screen and gone quiet
@@ -24,6 +28,8 @@ usage: rainbow-emu --firmware <file> [options]
 struct Args {
     firmware: String,
     disk: Option<String>,
+    write_back: bool,
+    save_disk: Option<String>,
     blank_mib: usize,
     cfg: Config,
     steps: u64,
@@ -47,6 +53,8 @@ fn parse_args() -> Result<Args, String> {
     let mut a = Args {
         firmware: String::new(),
         disk: None,
+        write_back: false,
+        save_disk: None,
         blank_mib: 64,
         cfg: Config::default(),
         steps: 300_000_000,
@@ -63,6 +71,12 @@ fn parse_args() -> Result<Args, String> {
         match arg.as_str() {
             "--firmware" => a.firmware = val()?,
             "--disk" => a.disk = Some(val()?),
+            "--write-back" => a.write_back = true,
+            "--save-disk" => a.save_disk = Some(val()?),
+            "--power" => {
+                let v = val()?;
+                a.cfg.power = Power::parse(&v).ok_or(format!("unknown power source {v}"))?;
+            }
             "--blank-disk-mib" => a.blank_mib = parse_num(&val()?)? as usize,
             "--board" => a.cfg.board_rev = parse_num(&val()?)? as u32,
             "--cycles-per-us" => a.cfg.cycles_per_us = parse_num(&val()?)?.max(1),
@@ -79,6 +93,9 @@ fn parse_args() -> Result<Args, String> {
     }
     if a.firmware.is_empty() {
         return Err("--firmware is required".into());
+    }
+    if a.write_back && a.disk.is_none() {
+        return Err("--write-back needs --disk".into());
     }
     if !matches!(a.cfg.board_rev, 0x0005_0013 | 0x0005_0014) {
         eprintln!("warning: board revision {:#x} is not a 4G mono revision", a.cfg.board_rev);
@@ -109,6 +126,15 @@ fn run(a: Args) -> Result<(), String> {
 
     if let Some(t) = sys.board.trace.as_mut() {
         t.out.flush().map_err(|e| e.to_string())?;
+    }
+    if a.write_back {
+        let path = a.disk.as_deref().unwrap();
+        let mut f = std::fs::OpenOptions::new().write(true).open(path).map_err(|e| format!("{path}: {e}"))?;
+        let n = sys.board.eide.drive.write_back(&mut f).map_err(|e| format!("{path}: {e}"))?;
+        println!("wrote back {n} sectors to {path}");
+    }
+    if let Some(path) = &a.save_disk {
+        std::fs::write(path, &sys.board.eide.drive.image).map_err(|e| format!("{path}: {e}"))?;
     }
     if let Some(path) = &a.screenshot {
         std::fs::write(path, rainbow_emu::screenshot_png(&sys)).map_err(|e| format!("{path}: {e}"))?;

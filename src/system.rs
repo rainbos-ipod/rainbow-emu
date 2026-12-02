@@ -3,7 +3,7 @@
 
 use armv4t_emu::{reg, Cpu, Exception, Memory, Mode};
 
-use crate::board::{Board, Width};
+use crate::board::{Board, Power, Width};
 use crate::ctx::{Core, Ctx, Event, NEVER};
 use crate::devices::ide::DmaWord;
 use crate::devices::memcon::Kind;
@@ -15,6 +15,7 @@ pub struct Config {
     pub cycles_per_us: u64,
     /// Unix time the PCF50605's clock starts at.
     pub rtc_epoch: u64,
+    pub power: Power,
 }
 
 impl Default for Config {
@@ -23,6 +24,7 @@ impl Default for Config {
             board_rev: 0x0005_0014,
             cycles_per_us: 80,
             rtc_epoch: 1_767_225_600, // 2026-01-01 00:00:00 UTC
+            power: Power::Battery,
         }
     }
 }
@@ -107,7 +109,7 @@ impl System {
         let mut sys = System {
             cpu: Cpu::new(),
             cop: Cpu::new(),
-            board: Board::new(cfg.board_rev, cfg.rtc_epoch, disk),
+            board: Board::new(cfg.board_rev, cfg.rtc_epoch, cfg.power, disk),
             ctx: Ctx::new(cfg.cycles_per_us),
             steps: 0,
         };
@@ -160,6 +162,8 @@ impl System {
             None => {}
         }
 
+        self.board.tick_audio(&mut self.ctx);
+
         self.steps += 1;
         self.ctx.cycles += 1;
         self.run_events();
@@ -170,8 +174,10 @@ impl System {
         }
 
         if !self.board.cpucon.is_running(Core::Cpu) && !self.board.cpucon.is_running(Core::Cop) {
-            let drive_idle = !self.board.eide.drive.dmarq && !self.drive_busy();
-            if drive_idle {
+            // DMA paced by I2S needs every cycle, so time does not skip while
+            // a channel runs.
+            let idle = !self.board.eide.drive.dmarq && !self.drive_busy() && !self.board.apb_dma.busy();
+            if idle {
                 let next = self.ctx.next_deadline();
                 if next == NEVER {
                     return Err(Stop::Deadlock);
@@ -210,6 +216,15 @@ impl System {
             }
         }
         Stop::StepLimit
+    }
+
+    /// Runs for `us` microseconds of virtual time, or until a stop.
+    pub fn run_for_us(&mut self, us: u64) -> Result<(), Stop> {
+        let end = self.ctx.cycles + us * self.ctx.cycles_per_us;
+        while self.ctx.cycles < end {
+            self.step()?;
+        }
+        Ok(())
     }
 
     fn drive_busy(&self) -> bool {

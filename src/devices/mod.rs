@@ -3,11 +3,13 @@
 
 use crate::ctx::{Access, Ctx};
 
+pub mod apb_dma;
 pub mod cpucon;
 pub mod firewire;
 pub mod flash;
 pub mod gpio;
 pub mod i2c;
+pub mod i2s;
 pub mod ide;
 pub mod intcon;
 pub mod lcd;

@@ -4,17 +4,19 @@
 use std::io::Write;
 
 use crate::ctx::{Core, Ctx};
+use crate::devices::apb_dma::ApbDma;
 use crate::devices::cpucon::CpuCon;
 use crate::devices::firewire::Firewire;
 use crate::devices::flash::Flash;
 use crate::devices::gpio::{mirror_write, GpioBlock};
 use crate::devices::i2c::{I2c, Pcf50605, Wm8975};
+use crate::devices::i2s::I2s;
 use crate::devices::ide::Eide;
 use crate::devices::intcon::{IntCon, Lines};
 use crate::devices::lcd::MonoLcd;
 use crate::devices::memcon::{alias_sdram, Kind, MemCon};
 use crate::devices::misc::{CacheCon, CpuIdReg, DevCon, Evp, Mailbox, PpCon, Serial};
-use crate::devices::opto::Opto;
+use crate::devices::opto::{Button, Opto};
 use crate::devices::timers::{CfgTimer, Rtc, UsecTimer};
 use crate::devices::{Dev, RegFile, Zero};
 use crate::ctx::Event;
@@ -51,8 +53,8 @@ pub struct Board {
     firewire: Firewire,
     pub serial: [Serial; 2],
     ahb_dma: RegFile,
-    apb_dma: RegFile,
-    i2s: RegFile,
+    pub apb_dma: ApbDma,
+    pub i2s: I2s,
     tv: RegFile,
     pwm: RegFile,
     usb: RegFile,
@@ -66,6 +68,32 @@ pub struct Trace {
     pub limit: u64,
     pub count: u64,
 }
+
+/// What powers the player, as the firmware sees it on GPIO. The pins are the
+/// ones Rockbox's power-ipod.c reads on the 4G: C2 low is FireWire power, D3
+/// high is USB power, and B0 low means the battery is charging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Power {
+    Battery,
+    Firewire,
+    Usb,
+}
+
+impl Power {
+    pub fn parse(s: &str) -> Option<Power> {
+        match s {
+            "battery" => Some(Power::Battery),
+            "firewire" => Some(Power::Firewire),
+            "usb" => Some(Power::Usb),
+            _ => None,
+        }
+    }
+}
+
+const GPIO_HOLD: usize = 5;
+const GPIO_CHARGING: usize = 8;
+const GPIO_FIREWIRE_POWER: usize = 18;
+const GPIO_USB_POWER: usize = 27;
 
 pub enum Width {
     W8,
@@ -83,13 +111,16 @@ enum Target<'a> {
 }
 
 impl Board {
-    pub fn new(board_rev: u32, rtc_epoch: u64, disk: Vec<u8>) -> Board {
+    pub fn new(board_rev: u32, rtc_epoch: u64, power: Power, disk: Vec<u8>) -> Board {
         let mut i2c = I2c::new();
         i2c.attach(0x08, Box::new(Pcf50605::new(rtc_epoch)));
         i2c.attach(0x1a, Box::new(Wm8975));
         let mut gpio = [GpioBlock::new("gpio-abcd"), GpioBlock::new("gpio-efgh"), GpioBlock::new("gpio-ijkl")];
-        // Hold is GPIO A5, active low: high means the switch is off.
-        gpio[0].set_input(5, true);
+        // Hold is active low: high means the switch is off.
+        gpio[0].set_input(GPIO_HOLD, true);
+        gpio[0].set_input(GPIO_CHARGING, power == Power::Battery);
+        gpio[0].set_input(GPIO_FIREWIRE_POWER, power != Power::Firewire);
+        gpio[0].set_input(GPIO_USB_POWER, power == Power::Usb);
         Board {
             sdram: vec![RAM_FILL; SDRAM_SIZE],
             iram: vec![RAM_FILL; IRAM_SIZE],
@@ -115,8 +146,8 @@ impl Board {
             firewire: Firewire::new(),
             serial: [Serial::default(), Serial::default()],
             ahb_dma: RegFile::new("ahb-dma", 0x2000),
-            apb_dma: RegFile::new("apb-dma", 0x2000),
-            i2s: RegFile::new("i2s", 0x100),
+            apb_dma: ApbDma::new(),
+            i2s: I2s::new(),
             tv: RegFile::new("tv-out?", 0x100),
             pwm: RegFile::new("pwm", 0x40),
             usb: RegFile::new("usb", 0x200),
@@ -125,10 +156,33 @@ impl Board {
         }
     }
 
+    pub fn set_button(&mut self, button: Button, pressed: bool) {
+        self.opto.set_button(button, pressed);
+    }
+
+    /// Puts a finger on the click wheel or lifts it. The firmware counts
+    /// turns only while the wheel is touched.
+    pub fn touch_wheel(&mut self, touched: bool) {
+        self.opto.set_touch(touched);
+    }
+
+    /// Turns the click wheel by `clicks` of the 96 positions in a turn;
+    /// positive is clockwise, which moves down a list.
+    pub fn turn_wheel(&mut self, clicks: i32) {
+        self.opto.turn(clicks);
+    }
+
+    /// Hold reaches the firmware twice: on GPIO A5 and in the wheel's status.
+    pub fn set_hold(&mut self, engaged: bool) {
+        self.gpio[0].set_input(GPIO_HOLD, !engaged);
+        self.opto.set_hold(engaged);
+    }
+
     /// Interrupt sources currently asserting, per core.
     pub fn lines(&self) -> Lines {
         let shared = (self.timer1.irq as u64)
             | (self.timer2.irq as u64) << 1
+            | (self.apb_dma.irq as u64) << 26
             | (self.eide.drive.irq as u64) << 23
             | (self.gpio[0].irq() as u64) << 32
             | (self.gpio[1].irq() as u64) << 33
@@ -278,6 +332,45 @@ impl Board {
             Target::Unmapped => ctx.unimplemented("unmapped", phys, crate::ctx::Access::Write),
             Target::Sdram(_) | Target::Iram(_) => unreachable!(),
         }
+    }
+
+    /// Drains the I2S FIFO by virtual time, then lets APB DMA move one word,
+    /// as clicky does each step. DMA accesses do not appear in the trace.
+    pub fn tick_audio(&mut self, ctx: &mut Ctx) {
+        self.i2s.tick(ctx);
+        self.apb_dma.i2s_request = self.i2s.drq;
+        let Some(t) = self.apb_dma.next_transfer() else {
+            return;
+        };
+        let width = match t.width {
+            1 => Width::W8,
+            2 => Width::W16,
+            _ => Width::W32,
+        };
+        let val = match self.route(Core::Cpu, alias_sdram(t.src)) {
+            Target::Sdram(o) => ram_read(&self.sdram, o, &width),
+            Target::Iram(o) => ram_read(&self.iram, o, &width),
+            Target::Dev(d, o) => match width {
+                Width::W8 => d.r8(ctx, o) as u32,
+                Width::W16 => d.r16(ctx, o) as u32,
+                Width::W32 => d.r32(ctx, o),
+            },
+            _ => {
+                ctx.unimplemented("apb-dma source", t.src, crate::ctx::Access::Read);
+                0
+            }
+        };
+        match self.route(Core::Cpu, alias_sdram(t.dst)) {
+            Target::Sdram(o) => ram_write(&mut self.sdram, o, &width, val),
+            Target::Iram(o) => ram_write(&mut self.iram, o, &width, val),
+            Target::Dev(d, o) => match width {
+                Width::W8 => d.w8(ctx, o, val as u8),
+                Width::W16 => d.w16(ctx, o, val as u16),
+                Width::W32 => d.w32(ctx, o, val),
+            },
+            _ => ctx.unimplemented("apb-dma destination", t.dst, crate::ctx::Access::Write),
+        }
+        self.apb_dma.complete(&t);
     }
 
     /// A DMA access by physical address, bypassing the memory controllers.
