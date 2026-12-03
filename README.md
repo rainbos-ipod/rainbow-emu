@@ -139,6 +139,24 @@ cargo run --release --example pc_count -- --firmware Firmware-4.3.1.1 --disk lib
 `--dump-disk` writes the disk as the firmware left it. Ticket 0042 uses `0xb68c0` (the importer reads an `mhit`
 header) and `0xb6930` (it accepts the track) to check that stock 3.1.1 imports a generated library.
 
+## Tracing a path with breakpoints
+
+`examples/break_log.rs` drives the player through a list of steps and prints the registers each time a breakpoint
+hits. Breakpoints count only after the `arm` step, so the boot and navigation before it are not logged. Ticket 0044
+used it to trace a Music menu selection from the click wheel to the action's bytecode.
+
+```sh
+cargo run --release --example break_log -- --firmware Firmware-4.3.1.1 --disk e1.img \
+    --break 0x95228 --mem r8:0:2 --do wait:10000 --do press:select --do press:select --do turn:9 \
+    --do arm --do press:select --do wait:1500
+```
+
+Steps are `wait:<ms>`, `press:<button>`, `turn:<clicks>`, `arm`, `disarm` and `poke:<addr>:<hex bytes>`.
+`--mem reg:offset:words` also prints memory at a register at each hit; it reads RAM only, so addresses in the
+image alias print as dashes. `--set <pc>:<reg>:<offset>:<value>[:<reg>:<match>]` writes a word at a register
+plus an offset when `<pc>` hits, optionally only while another register holds a value. `--shot` saves the screen
+at the end.
+
 ## Tests
 
 ```sh
