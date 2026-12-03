@@ -151,7 +151,10 @@ cargo run --release --example break_log -- --firmware Firmware-4.3.1.1 --disk e1
     --do arm --do press:select --do wait:1500
 ```
 
-Steps are `wait:<ms>`, `press:<button>`, `turn:<clicks>`, `arm`, `disarm` and `poke:<addr>:<hex bytes>`.
+Steps are `wait:<ms>`, `press:<button>`, `turn:<clicks>`, `arm`, `disarm`, `poke:<addr>:<hex bytes>`,
+`load:<addr>:<file>`, which writes a file such as a linked stub into memory, `shot:<file.png>`, which saves the
+screen at that point of the run, and `peek:<addr>:<words>`, which prints words of RAM. Ticket 0045 used `load` and
+`poke` at step 0 to put a linked stub and its hooks in place before boot.
 `--mem reg:offset:words` also prints memory at a register at each hit; it reads RAM only, so addresses in the
 image alias print as dashes. `--set <pc>:<reg>:<offset>:<value>[:<reg>:<match>]` writes a word at a register
 plus an offset when `<pc>` hits, optionally only while another register holds a value. `--shot` saves the screen
