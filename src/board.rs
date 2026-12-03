@@ -160,12 +160,6 @@ impl Board {
         self.opto.set_button(button, pressed);
     }
 
-    /// Puts a finger on the click wheel or lifts it. The firmware counts
-    /// turns only while the wheel is touched.
-    pub fn touch_wheel(&mut self, touched: bool) {
-        self.opto.set_touch(touched);
-    }
-
     /// Turns the click wheel by `clicks` of the 96 positions in a turn;
     /// positive is clockwise, which moves down a list.
     pub fn turn_wheel(&mut self, clicks: i32) {
