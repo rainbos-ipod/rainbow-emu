@@ -74,11 +74,12 @@ impl Tracer {
             let r: Vec<u32> = (0..16).map(|i| cpu.reg_get(m, i)).collect();
             let regs: Vec<String> = (0..13).map(|i| format!("r{i}={:08x}", r[i])).collect();
             println!(
-                "hit {:?} pc={pc:08x} {} sp={:08x} lr={:08x} step={}",
+                "hit {:?} pc={pc:08x} {} sp={:08x} lr={:08x} cpsr={:08x} step={}",
                 core,
                 regs.join(" "),
                 r[reg::SP as usize],
                 r[reg::LR as usize],
+                cpu.reg_get(m, reg::CPSR),
                 self.sys.steps
             );
             for &(ri, off, n) in &self.mem {
