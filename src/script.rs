@@ -17,6 +17,9 @@ pub enum Command {
     Press { button: Button, us: u64 },
     /// Turn the wheel one position every 10 ms; positive is clockwise.
     Turn(i32),
+    /// Press or release a button and leave it so, for holding several at once
+    /// or through a reset.
+    Button { button: Button, down: bool },
     HoldSwitch(bool),
     /// Run until either core executes at this address, after its memory
     /// controller: 0xd31b4 and 0x100d31b4 are the same place.
@@ -81,6 +84,10 @@ fn parse_line(src: &str) -> Result<Command, String> {
         "hold" => {
             need(2)?;
             Command::Press { button: button(args[0])?, us: duration(args[1])? }
+        }
+        "down" | "up" => {
+            need(1)?;
+            Command::Button { button: button(args[0])?, down: word == "down" }
         }
         "turn" => {
             need(1)?;
@@ -191,6 +198,8 @@ probe heap
 probe-at 0xb6f2c heap
 log library loaded
 gdb 9001
+down menu
+up play
 ";
         let s = parse(text).unwrap();
         let cmds: Vec<_> = s.iter().map(|l| (l.line, l.cmd.clone())).collect();
@@ -211,6 +220,8 @@ gdb 9001
                 (13, Command::ProbeAt { addr: 0xb6f2c, name: "heap".into() }),
                 (14, Command::Log("library loaded".into())),
                 (15, Command::Gdb(9001)),
+                (16, Command::Button { button: Button::Menu, down: true }),
+                (17, Command::Button { button: Button::Play, down: false }),
             ]
         );
     }
