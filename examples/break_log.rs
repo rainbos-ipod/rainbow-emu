@@ -6,7 +6,9 @@
 //!     [--mem r8:0:8] [--max 200] [--shot out.png] --do wait:10000 --do press:select --do turn:9 --do arm
 //!     --do press:select --do wait:2000
 //!
-//! Steps: `wait:<ms>`, `press:<button>`, `turn:<clicks>`, `arm`, `disarm`, `poke:<addr>:<hex bytes>`.
+//! Steps: `wait:<ms>`, `press:<button>`, `turn:<clicks>`, `arm`, `disarm`, `poke:<addr>:<hex bytes>`,
+//! `load:<addr>:<file>` (writes a file's bytes at an address), `shot:<file.png>` (saves the screen now) and
+//! `peek:<addr>:<words>` (prints words of RAM).
 //! `--mem reg:offset:words` also prints `words` words read at the register's value plus `offset` at each hit.
 //! `--set <pc>:<reg>:<offset>:<value>[:<reg>:<match>]` writes a 32-bit value at the register's value plus `offset`
 //! each time `<pc>` hits, optionally only while a second register equals `<match>`.
@@ -201,6 +203,23 @@ fn main() {
                     (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
                 poke(&mut t.sys, num(addr) as u32, &bytes);
             }
+            "load" => {
+                let (addr, path) = arg.split_once(':').expect("load:<addr>:<file>");
+                let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
+                poke(&mut t.sys, num(addr) as u32, &bytes);
+            }
+            "peek" => {
+                let (addr, n) = arg.split_once(':').expect("peek:<addr>:<words>");
+                let base = num(addr) as u32;
+                let words: Vec<String> = (0..num(n) as u32)
+                    .map(|k| match t.sys.board.peek(base + 4 * k, Width::W32) {
+                        Some(v) => format!("{v:08x}"),
+                        None => "--------".into(),
+                    })
+                    .collect();
+                println!("  @{base:08x}: {}", words.join(" "));
+            }
+            "shot" => std::fs::write(arg, rainbow_emu::screenshot_png(&t.sys)).unwrap(),
             _ => panic!("unknown step {s}"),
         }
     }
