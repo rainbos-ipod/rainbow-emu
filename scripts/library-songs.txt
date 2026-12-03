@@ -1,0 +1,24 @@
+# Boots stock 3.1.1 from a library image, records free heap around the
+# database import, and opens Music > Songs. Run with a 100-track testlib image:
+#   rainbow-emu --firmware Firmware-4.3.1.1 --disk lib100-audio.img --board 0x50013 \
+#       --script scripts/library-songs.txt --out runs/songs
+
+probe heap                  # before boot: uninitialised RAM
+run-until 0x100d31b4        # the database parse driver
+probe heap
+probe-at 0xb6f2c heap       # the importer's two exits
+probe-at 0xb7420 heap
+wait 10s
+probe heap                  # after the library loads
+screenshot language.png
+press select                # English
+wait 1s
+screenshot main-menu.png
+press select                # Music
+wait 1s
+turn 14                     # four positions of dead zone, then two rows
+turn 5                      # one more row: Songs
+press select
+wait 1s
+screenshot songs.png
+probe heap
