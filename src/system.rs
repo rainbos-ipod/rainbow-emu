@@ -3,10 +3,10 @@
 
 use armv4t_emu::{reg, Cpu, Exception, Memory, Mode};
 
-use crate::board::{Board, Power, Width};
+use crate::board::{Board, Power, Watch, WatchKind, Width};
 use crate::ctx::{Core, Ctx, Event, NEVER};
 use crate::devices::ide::DmaWord;
-use crate::devices::memcon::Kind;
+use crate::devices::memcon::{alias_sdram, Kind};
 
 pub struct Config {
     /// `boardHwSwInterfaceRev`: 0x00050013 or 0x00050014 on the 4G mono.
@@ -39,6 +39,10 @@ pub enum Stop {
     StepLimit,
     /// The LCD drew a screen and then went quiet.
     ScreenDrawn,
+    /// A core is about to execute an instruction at a breakpoint.
+    Breakpoint { core: Core, pc: u32 },
+    /// A core's last instruction accessed a watched address.
+    Watchpoint { core: Core, addr: u32, kind: WatchKind },
 }
 
 impl Stop {
@@ -48,6 +52,8 @@ impl Stop {
             Stop::Deadlock => "both cores are asleep with nothing to wake them",
             Stop::StepLimit => "step limit",
             Stop::ScreenDrawn => "the LCD drew a screen and went quiet",
+            Stop::Breakpoint { .. } => "breakpoint",
+            Stop::Watchpoint { .. } => "watchpoint",
         }
     }
 }
@@ -58,6 +64,14 @@ pub struct System {
     pub board: Board,
     pub ctx: Ctx,
     pub steps: u64,
+    /// Instructions each core has executed, CPU then COP.
+    pub retired: [u64; 2],
+    breakpoints: Vec<u32>,
+    /// The core to run next within the current step: 0 for the CPU, 1 for the
+    /// COP. A stop can fall between the two, and the step resumes there.
+    next_core: usize,
+    /// The core stopped at a breakpoint, which runs its instruction on resume.
+    resume_past: Option<Core>,
 }
 
 struct Bus<'a> {
@@ -112,6 +126,10 @@ impl System {
             board: Board::new(cfg.board_rev, cfg.rtc_epoch, cfg.power, disk),
             ctx: Ctx::new(cfg.cycles_per_us),
             steps: 0,
+            retired: [0; 2],
+            breakpoints: Vec::new(),
+            next_core: 0,
+            resume_past: None,
         };
         crate::hle::boot(firmware, &mut sys.board, &mut sys.ctx, &mut sys.cpu, &mut sys.cop, cfg.board_rev)?;
         Ok(sys)
@@ -125,11 +143,65 @@ impl System {
         c.reg_get(c.mode(), reg::PC)
     }
 
+    /// Adds a breakpoint. It hits when a core is about to execute at `addr`,
+    /// or at the same physical address after the core's memory controller,
+    /// so 0xd31b4 and 0x100d31b4 are the same place once 3.1.1 maps SDRAM at 0.
+    /// Breakpoints count: adding one twice needs two removals, so a script's
+    /// probes and GDB can share an address.
+    pub fn add_breakpoint(&mut self, addr: u32) {
+        self.breakpoints.push(addr);
+    }
+
+    pub fn remove_breakpoint(&mut self, addr: u32) -> bool {
+        match self.breakpoints.iter().position(|&b| b == addr) {
+            Some(i) => {
+                self.breakpoints.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Adds a watchpoint on `len` bytes of physical memory from `addr`.
+    pub fn add_watchpoint(&mut self, addr: u32, len: u32, kind: WatchKind) {
+        self.board.watches.push(Watch { addr, len, kind });
+    }
+
+    pub fn remove_watchpoint(&mut self, addr: u32, len: u32, kind: WatchKind) -> bool {
+        match self.board.watches.iter().position(|w| w.addr == addr && w.len == len && w.kind == kind) {
+            Some(i) => {
+                self.board.watches.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Runs until `cycles` of virtual time, or until a stop.
+    pub fn run_to_cycle(&mut self, cycles: u64) -> Result<(), Stop> {
+        while self.ctx.cycles < cycles {
+            self.step()?;
+        }
+        Ok(())
+    }
+
+    /// Whether `core` executing at `pc` is at `addr`, by the breakpoint rule.
+    pub fn is_at(&self, core: Core, pc: u32, addr: u32) -> bool {
+        addr == pc || alias_sdram(addr) == self.board.memcon[core.idx()].translate(pc, Kind::Execute)
+    }
+
+    fn at_breakpoint(&self, core: Core, pc: u32) -> bool {
+        self.breakpoints.iter().any(|&b| self.is_at(core, pc, b))
+    }
+
     /// Runs one instruction on each running core, then advances devices and
-    /// time by one cycle.
+    /// time by one cycle. A breakpoint or watchpoint stops it between cores;
+    /// the next call finishes the step.
     pub fn step(&mut self) -> Result<(), Stop> {
-        for core in [Core::Cpu, Core::Cop] {
+        while self.next_core < 2 {
+            let core = [Core::Cpu, Core::Cop][self.next_core];
             if !self.board.cpucon.is_running(core) {
+                self.next_core += 1;
                 continue;
             }
             let cpu = match core {
@@ -143,11 +215,29 @@ impl System {
                 pc = self.board.evp.vectors[(pc / 4) as usize];
                 cpu.reg_set(mode, reg::PC, pc);
             }
+            let resuming = self.resume_past == Some(core);
+            if resuming {
+                self.resume_past = None;
+            }
+            if !resuming && !self.breakpoints.is_empty() && self.at_breakpoint(core, pc) {
+                self.resume_past = Some(core);
+                return Err(Stop::Breakpoint { core, pc });
+            }
+            let cpu = match core {
+                Core::Cpu => &mut self.cpu,
+                Core::Cop => &mut self.cop,
+            };
             self.ctx.core = core;
             self.ctx.pc = pc;
             self.ctx.mode = mode_name(mode);
             cpu.step(&mut Bus { board: &mut self.board, ctx: &mut self.ctx });
+            self.retired[core.idx()] += 1;
+            self.next_core += 1;
+            if let Some((addr, kind)) = self.board.watch_hit.take() {
+                return Err(Stop::Watchpoint { core, addr, kind });
+            }
         }
+        self.next_core = 0;
 
         self.board.eide.drive.tick();
         match self.board.eide.next_dma() {
@@ -220,11 +310,7 @@ impl System {
 
     /// Runs for `us` microseconds of virtual time, or until a stop.
     pub fn run_for_us(&mut self, us: u64) -> Result<(), Stop> {
-        let end = self.ctx.cycles + us * self.ctx.cycles_per_us;
-        while self.ctx.cycles < end {
-            self.step()?;
-        }
-        Ok(())
+        self.run_to_cycle(self.ctx.cycles + us * self.ctx.cycles_per_us)
     }
 
     fn drive_busy(&self) -> bool {
@@ -278,5 +364,92 @@ impl System {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A firmware partition holding one `osos` that both cores run:
+    /// 0x00 mov r0, #1; 0x04 ldr r1, =0x10001000; 0x08 str r0, [r1];
+    /// 0x0c add r0, r0, #1; 0x10 b 0x10.
+    fn tiny_firmware() -> Vec<u8> {
+        let code: [u32; 6] = [0xe3a0_0001, 0xe59f_1008, 0xe581_0000, 0xe280_0001, 0xeaff_fffe, 0x1000_1000];
+        let mut fw = vec![0u8; 0x400];
+        fw[0x100..0x104].copy_from_slice(b"]ih[");
+        fw[0x104..0x108].copy_from_slice(&0u32.to_le_bytes()); // directory at 0x200
+        fw[0x10a..0x10c].copy_from_slice(&3u16.to_le_bytes());
+        let entry = |o: usize, v: u32, fw: &mut Vec<u8>| fw[0x200 + o..0x204 + o].copy_from_slice(&v.to_le_bytes());
+        entry(0, u32::from_be_bytes(*b"!ATA"), &mut fw);
+        entry(4, u32::from_be_bytes(*b"osos"), &mut fw);
+        entry(12, 0x100, &mut fw); // image at 0x300
+        entry(16, 24, &mut fw);
+        entry(20, 0x1000_0000, &mut fw);
+        for (i, w) in code.iter().enumerate() {
+            fw[0x300 + 4 * i..0x304 + 4 * i].copy_from_slice(&w.to_le_bytes());
+        }
+        fw
+    }
+
+    fn tiny_system() -> System {
+        let mut sys = System::new(&Config::default(), &tiny_firmware(), vec![0; 1 << 20]).unwrap();
+        sys.ctx.quiet = true;
+        sys
+    }
+
+    fn r0(sys: &System, core: Core) -> u32 {
+        let c = if core == Core::Cpu { &sys.cpu } else { &sys.cop };
+        c.reg_get(c.mode(), 0)
+    }
+
+    #[test]
+    fn a_breakpoint_stops_before_the_instruction_at_its_physical_address() {
+        let mut sys = tiny_system();
+        // The uncached alias of 0x1000000c is the same physical instruction.
+        sys.add_breakpoint(0x9000_000c);
+        assert_eq!(sys.run(1000, None), Stop::Breakpoint { core: Core::Cpu, pc: 0x1000_000c });
+        assert_eq!(r0(&sys, Core::Cpu), 1);
+        // Resuming hits the same breakpoint on the other core, then runs on.
+        assert_eq!(sys.run(1000, None), Stop::Breakpoint { core: Core::Cop, pc: 0x1000_000c });
+        assert_eq!(sys.run(1000, None), Stop::StepLimit);
+        assert_eq!((r0(&sys, Core::Cpu), r0(&sys, Core::Cop)), (2, 2));
+    }
+
+    #[test]
+    fn stopping_at_a_breakpoint_does_not_change_the_run() {
+        let mut plain = tiny_system();
+        plain.run(3, None);
+        let mut stopped = tiny_system();
+        stopped.add_breakpoint(0x1000_0008);
+        while stopped.steps < 3 {
+            let _ = stopped.run(3, None);
+        }
+        assert_eq!(stopped.pc(Core::Cpu), plain.pc(Core::Cpu));
+        assert_eq!(stopped.pc(Core::Cop), plain.pc(Core::Cop));
+        assert_eq!(stopped.ctx.cycles, plain.ctx.cycles);
+    }
+
+    #[test]
+    fn a_breakpoint_added_after_resuming_is_not_skipped() {
+        let mut sys = tiny_system();
+        sys.add_breakpoint(0x1000_0004);
+        assert_eq!(sys.run(1000, None), Stop::Breakpoint { core: Core::Cpu, pc: 0x1000_0004 });
+        sys.remove_breakpoint(0x1000_0004);
+        sys.step().unwrap();
+        sys.add_breakpoint(0x1000_0008);
+        assert_eq!(sys.run(1000, None), Stop::Breakpoint { core: Core::Cpu, pc: 0x1000_0008 });
+    }
+
+    #[test]
+    fn a_write_watchpoint_stops_after_the_store() {
+        let mut sys = tiny_system();
+        sys.add_watchpoint(0x1000_1000, 4, WatchKind::Write);
+        assert_eq!(
+            sys.run(1000, None),
+            Stop::Watchpoint { core: Core::Cpu, addr: 0x1000_1000, kind: WatchKind::Write }
+        );
+        assert_eq!(sys.board.sdram[0x1000], 1);
+        assert_eq!(sys.pc(Core::Cpu), 0x1000_000c);
     }
 }

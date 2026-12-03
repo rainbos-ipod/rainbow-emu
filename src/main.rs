@@ -1,8 +1,11 @@
 use std::io::BufWriter;
 use std::process::ExitCode;
 
+use std::path::Path;
+
 use rainbow_emu::board::{Power, Trace};
-use rainbow_emu::system::{Config, System};
+use rainbow_emu::runner::Runner;
+use rainbow_emu::system::{Config, Stop, System};
 
 const USAGE: &str = "\
 usage: rainbow-emu --firmware <file> [options]
@@ -16,7 +19,11 @@ usage: rainbow-emu --firmware <file> [options]
   --board <rev>          0x50013 or 0x50014 (default 0x50014)
   --power <source>       battery, firewire or usb (default battery)
   --cycles-per-us <n>    instructions per virtual microsecond (default 80)
-  --steps <n>            stop after n steps (default 300000000)
+  --steps <n>            stop after n steps (default 300000000; no limit with --script)
+  --until <addr>         stop before either core executes at <addr>
+  --script <file>        run a script headless; needs --out
+  --out <dir>            where a script writes run.log and its screenshots
+  --gdb <port>           wait for GDB at reset on 127.0.0.1:<port>; the run ends when it detaches
   --until-screen         stop once the LCD has drawn a screen and gone quiet
   --quiet-steps <n>      steps without LCD writes that count as quiet (default 5000000)
   --trace <file>         write each device access to <file>
@@ -32,7 +39,11 @@ struct Args {
     save_disk: Option<String>,
     blank_mib: usize,
     cfg: Config,
-    steps: u64,
+    steps: Option<u64>,
+    until: Option<u32>,
+    script: Option<String>,
+    out: Option<String>,
+    gdb: Option<u16>,
     until_screen: bool,
     quiet_steps: u64,
     trace: Option<String>,
@@ -57,7 +68,11 @@ fn parse_args() -> Result<Args, String> {
         save_disk: None,
         blank_mib: 64,
         cfg: Config::default(),
-        steps: 300_000_000,
+        steps: None,
+        until: None,
+        script: None,
+        out: None,
+        gdb: None,
         until_screen: false,
         quiet_steps: 5_000_000,
         trace: None,
@@ -80,7 +95,11 @@ fn parse_args() -> Result<Args, String> {
             "--blank-disk-mib" => a.blank_mib = parse_num(&val()?)? as usize,
             "--board" => a.cfg.board_rev = parse_num(&val()?)? as u32,
             "--cycles-per-us" => a.cfg.cycles_per_us = parse_num(&val()?)?.max(1),
-            "--steps" => a.steps = parse_num(&val()?)?,
+            "--steps" => a.steps = Some(parse_num(&val()?)?),
+            "--until" => a.until = Some(parse_num(&val()?)? as u32),
+            "--script" => a.script = Some(val()?),
+            "--out" => a.out = Some(val()?),
+            "--gdb" => a.gdb = Some(parse_num(&val()?)? as u16),
             "--until-screen" => a.until_screen = true,
             "--quiet-steps" => a.quiet_steps = parse_num(&val()?)?,
             "--trace" => a.trace = Some(val()?),
@@ -93,6 +112,15 @@ fn parse_args() -> Result<Args, String> {
     }
     if a.firmware.is_empty() {
         return Err("--firmware is required".into());
+    }
+    if a.until.is_some() && (a.script.is_some() || a.gdb.is_some()) {
+        return Err("--until works without --script and --gdb; a script has run-until".into());
+    }
+    if a.gdb.is_some() && a.script.is_some() {
+        return Err("use a script's `gdb <port>` command instead of --gdb with --script".into());
+    }
+    if a.script.is_some() != a.out.is_some() {
+        return Err("--script and --out go together".into());
     }
     if a.write_back && a.disk.is_none() {
         return Err("--write-back needs --disk".into());
@@ -121,7 +149,32 @@ fn run(a: Args) -> Result<(), String> {
     }
 
     let started = std::time::Instant::now();
-    let stop = sys.run(a.steps, a.until_screen.then_some(a.quiet_steps));
+    let mut failure = None;
+    let stop = if let (Some(path), Some(out)) = (&a.script, &a.out) {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let script = rainbow_emu::script::parse(&text).map_err(|e| format!("{path}: {e}"))?;
+        std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
+        let mut runner = Runner::new(&mut sys, Path::new(out), a.steps.unwrap_or(u64::MAX));
+        runner.gdb = Some(Box::new(|sys, port, on_break| rainbow_emu::gdb::serve(sys, port, on_break)));
+        match runner.run(&script) {
+            Ok(()) => "end of script".to_string(),
+            Err(e) => {
+                failure = Some(format!("{path}: {e}"));
+                "script error".to_string()
+            }
+        }
+    } else if let Some(port) = a.gdb {
+        rainbow_emu::gdb::serve(&mut sys, port, &mut |_, _, _| {})?;
+        "GDB detached".to_string()
+    } else {
+        if let Some(addr) = a.until {
+            sys.add_breakpoint(addr);
+        }
+        match sys.run(a.steps.unwrap_or(300_000_000), a.until_screen.then_some(a.quiet_steps)) {
+            Stop::Breakpoint { core, pc } => format!("{} reached {pc:#010x}", core.name()),
+            other => other.describe().to_string(),
+        }
+    };
     let elapsed = started.elapsed();
 
     if let Some(t) = sys.board.trace.as_mut() {
@@ -141,7 +194,7 @@ fn run(a: Args) -> Result<(), String> {
     }
 
     use rainbow_emu::ctx::Core;
-    println!("stopped: {}", stop.describe());
+    println!("stopped: {stop}");
     println!(
         "steps: {}  virtual time: {:.3} s  host time: {:.2} s",
         sys.steps,
@@ -159,6 +212,9 @@ fn run(a: Args) -> Result<(), String> {
         for (dev, off, kind) in unimpl {
             println!("  {kind:?} {dev} +{off:#x}");
         }
+    }
+    if let Some(f) = failure {
+        return Err(f);
     }
     Ok(())
 }

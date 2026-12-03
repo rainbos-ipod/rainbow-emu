@@ -60,6 +60,24 @@ pub struct Board {
     usb: RegFile,
     unknown: Zero,
     pub trace: Option<Trace>,
+    /// Watchpoints, by physical address. Instruction fetches never hit them.
+    pub watches: Vec<Watch>,
+    /// The first watchpoint an access hit since the system last looked.
+    pub watch_hit: Option<(u32, WatchKind)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchKind {
+    Read,
+    Write,
+    Access,
+}
+
+/// A watched span of physical memory.
+pub struct Watch {
+    pub addr: u32,
+    pub len: u32,
+    pub kind: WatchKind,
 }
 
 pub struct Trace {
@@ -95,10 +113,21 @@ const GPIO_CHARGING: usize = 8;
 const GPIO_FIREWIRE_POWER: usize = 18;
 const GPIO_USB_POWER: usize = 27;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Width {
     W8,
     W16,
     W32,
+}
+
+impl Width {
+    pub fn bytes(self) -> u32 {
+        match self {
+            Width::W8 => 1,
+            Width::W16 => 2,
+            Width::W32 => 4,
+        }
+    }
 }
 
 enum Target<'a> {
@@ -153,6 +182,8 @@ impl Board {
             usb: RegFile::new("usb", 0x200),
             unknown: Zero("unknown"),
             trace: None,
+            watches: Vec::new(),
+            watch_hit: None,
         }
     }
 
@@ -269,6 +300,9 @@ impl Board {
             addr |= 0x6000_f100;
         }
         let phys = self.memcon[ctx.core.idx()].translate(addr, kind);
+        if kind == Kind::Read && !self.watches.is_empty() {
+            self.check_watches(phys, &width, false);
+        }
         let val = match self.route(ctx.core, phys) {
             Target::Sdram(o) => return ram_read(&self.sdram, o, &width),
             Target::Iram(o) => return ram_read(&self.iram, o, &width),
@@ -306,8 +340,28 @@ impl Board {
         val
     }
 
+    fn check_watches(&mut self, phys: u32, width: &Width, write: bool) {
+        let len = width.bytes();
+        let phys = alias_sdram(phys);
+        for w in &self.watches {
+            let kind_hits = match w.kind {
+                WatchKind::Read => !write,
+                WatchKind::Write => write,
+                WatchKind::Access => true,
+            };
+            let start = alias_sdram(w.addr);
+            if kind_hits && phys < start.wrapping_add(w.len) && start < phys.wrapping_add(len) {
+                self.watch_hit.get_or_insert((w.addr, w.kind));
+                return;
+            }
+        }
+    }
+
     pub fn write(&mut self, ctx: &mut Ctx, addr: u32, width: Width, val: u32) {
         let phys = self.memcon[ctx.core.idx()].translate(addr, Kind::Write);
+        if !self.watches.is_empty() {
+            self.check_watches(phys, &width, true);
+        }
         match self.route(ctx.core, phys) {
             Target::Sdram(o) => return ram_write(&mut self.sdram, o, &width, val),
             Target::Iram(o) => return ram_write(&mut self.iram, o, &width, val),
@@ -365,6 +419,27 @@ impl Board {
             _ => ctx.unimplemented("apb-dma destination", t.dst, crate::ctx::Access::Write),
         }
         self.apb_dma.complete(&t);
+    }
+
+    /// Reads RAM by physical address without side effects, for probes and
+    /// debuggers. Returns None outside SDRAM and fast RAM.
+    pub fn peek(&mut self, addr: u32, width: Width) -> Option<u32> {
+        match self.route(Core::Cpu, alias_sdram(addr)) {
+            Target::Sdram(o) if o + width.bytes() as usize <= SDRAM_SIZE => Some(ram_read(&self.sdram, o, &width)),
+            Target::Iram(o) if o + width.bytes() as usize <= IRAM_SIZE => Some(ram_read(&self.iram, o, &width)),
+            _ => None,
+        }
+    }
+
+    /// Writes RAM by physical address, for debuggers. Returns false outside
+    /// SDRAM and fast RAM.
+    pub fn poke8(&mut self, addr: u32, val: u8) -> bool {
+        match self.route(Core::Cpu, alias_sdram(addr)) {
+            Target::Sdram(o) => self.sdram[o] = val,
+            Target::Iram(o) => self.iram[o] = val,
+            _ => return false,
+        }
+        true
     }
 
     /// A DMA access by physical address, bypassing the memory controllers.

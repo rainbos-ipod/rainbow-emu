@@ -12,7 +12,8 @@ how the hardware behaves. Where rainbow-emu departs from clicky:
   the RTC and the PCF50605's clock run on that clock, so two runs with the same inputs are identical. When both
   cores sleep, time skips to the next scheduled event, unless a DMA channel is running.
 - **Battery power by default.** clicky leaves the power pins unwired, which 3.1.1 reads as FireWire power.
-- **Testing features built in**: a device-access trace, screenshots, and stopping when a screen has been drawn.
+- **Testing features built in**: headless scripts with timed input, screenshots and memory probes, a GDB
+  server, a device-access trace, and stopping when a screen has been drawn.
 
 It lives outside both project repositories and is not redistributed. clicky has no licence file, so its code is
 read, not copied; [`armv4t_emu`](https://github.com/daniel5151/armv4t_emu) (MIT) is the CPU.
@@ -58,11 +59,77 @@ the count. With bit 30 always set, that dead zone happens once after boot: the f
 and from then on every five positions, one every 10 ms, move a list by one row. `tests/menu.rs` turns 14
 positions to move two rows from the top, then 5 for one more.
 
+## Scripts
+
+`--script <file> --out <dir>` runs a script headless. The run writes `run.log` and the script's screenshots into
+`<dir>`. The same script, firmware, disk and options give a byte-identical directory every time. With a script,
+`--steps` is unlimited unless given. `scripts/library-songs.txt` is an example: it records free heap around the
+database import and opens Music > Songs.
+
+```sh
+rainbow-emu --firmware Firmware-4.3.1.1 --disk lib100-audio.img --board 0x50013 \
+    --script scripts/library-songs.txt --out runs/songs
+```
+
+A script has one command per line, and `#` starts a comment. Every command runs on virtual time.
+
+| Command | What it does |
+|---|---|
+| `wait <time>` | Runs for a span of virtual time: `250us`, `500ms`, `10s` |
+| `run-cycles <n>` | Runs for `n` cycles |
+| `press <button>` | Holds `select`, `menu`, `play`, `next` or `previous` for 100 ms, then releases it |
+| `hold <button> <time>` | Holds a button for a span of time |
+| `turn <n>` | Turns the wheel `n` positions, one every 10 ms; negative is anticlockwise |
+| `hold-switch on\|off` | Sets the Hold switch |
+| `run-until <addr>` | Runs until either core is about to execute at `<addr>` |
+| `screenshot <name>` | Saves the LCD as a PNG in the output directory |
+| `probe-define <name> <addr> w8\|w16\|w32` | Names a memory location. `heap`, free heap at `0x103ca088`, is built in |
+| `probe <name>` | Writes the probe's value to `run.log` |
+| `probe-at <addr> <name>` | From here on, writes the probe's value each time `<addr>` is about to execute |
+| `log <text>` | Writes a line to `run.log` |
+| `gdb <port>` | Waits for GDB on `127.0.0.1:<port>`; the script goes on when GDB detaches |
+
+Each `run.log` line starts with the step count and the virtual time. A failing command ends the run, and the log
+ends with its line number and the error.
+
+Addresses in `run-until`, `probe-at` and breakpoints match the address a core executes at, or the same physical
+address after the core's memory controller. 3.1.1 runs its code through the controller's alias of SDRAM at address
+0, so the database parse driver executes at `0xd31b4`, and `0x100d31b4`, its SDRAM address in the research notes,
+stops there too. Probe addresses are physical.
+
+On a 100-track library, free heap is 27,247,000 bytes when the parse driver starts, 26,804,368 after the import,
+and 1,882,144 at 10 s, once the menus are up.
+
+## GDB
+
+`--gdb <port>` waits for GDB at reset, and the run ends when GDB detaches. A script's `gdb <port>` waits at that
+point instead. The CPU is thread 1 and the COP thread 2. Breakpoints, write, read and access watchpoints, and
+single steps work. Memory reads and writes go through the thread's memory controller and reach RAM only.
+
+The two cores run in lockstep, so the other core runs while one steps or continues; scheduler locking is accepted
+but has no effect. While GDB is attached, a script's `probe-at` points still record to `run.log` without stopping
+GDB, so the log is the same whether or not GDB attached. Ctrl-C in GDB interrupts the run.
+
+```sh
+rainbow-emu --firmware Firmware-4.3.1.1 --disk lib100-audio.img --gdb 9001
+arm-none-eabi-gdb -ex 'target remote :9001' -ex 'break *0x100d31b4' -ex continue
+```
+
+Checked 2026-12-03 with a raw protocol client: a breakpoint at `0x100d31b4` stops the CPU at `0xd31b4` after
+7,797,505 steps, single steps advance one instruction, and a write watchpoint on `0x103ca088` stops at
+`0xd8608`. macOS's lldb connects, sets breakpoints and continues, but does not read the register description, so
+it shows no registers. Use GDB.
+
+The same breakpoints and watchpoints are on `System` for Rust tests: `add_breakpoint`, `add_watchpoint`, and
+their `remove_` pairs. `run` and `step` return `Stop::Breakpoint` before the instruction and
+`Stop::Watchpoint` after the access. A stop can fall between the two cores' instructions in a step, and the next
+call finishes the step, so a run with stops executes the same instructions as one without.
+
 ## Counting instructions
 
-`examples/pc_count.rs` counts how often instructions at chosen addresses execute, until the probes in ticket 0041
-replace it. The firmware runs from the memory controller's alias at address 0, so the addresses are image
-offsets: `0xb6930`, not `0x100b6930`.
+`examples/pc_count.rs` counts how often instructions at chosen addresses execute. A script's `probe-at` writes a
+log line each time instead, which suits a few hits; `pc_count` suits millions. The addresses are matched as
+executed, so they are image offsets: `0xb6930`, not `0x100b6930`.
 
 ```sh
 cargo run --release --example pc_count -- --firmware Firmware-4.3.1.1 --disk lib100.img \
@@ -82,6 +149,10 @@ RAINBOW_FIRMWARE=path/to/Firmware-4.3.1.1 RAINBOW_LIBRARY=lib100-audio.img cargo
 The unit tests need nothing. `tests/boot.rs` needs Apple's firmware, which is not in this repository; without
 `RAINBOW_FIRMWARE` it is skipped. It boots to the first screen twice, checks that the traces and screens are
 identical, and that the firmware made no access the emulator does not model.
+
+`tests/script.rs` runs `scripts/library-songs.txt` twice through the same `Runner` the command line uses, checks
+that the two output directories are byte-identical, that the run stopped at the parse driver, and that free heap
+falls during the import and again after it. It needs `RAINBOW_LIBRARY` as below and takes about 8 s.
 
 `tests/menu.rs` also needs `RAINBOW_LIBRARY`, a 100-track image from rainbos-4g's `testlib` made with `--audio`,
 and macOS's `fsck_msdos`. On board `0x00050013` on battery, it presses Select past the Language menu to the main

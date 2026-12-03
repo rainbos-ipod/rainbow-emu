@@ -7,8 +7,11 @@
 pub mod board;
 pub mod ctx;
 pub mod devices;
+pub mod gdb;
 pub mod hle;
 pub mod png;
+pub mod runner;
+pub mod script;
 pub mod system;
 
 /// The LCD as a PNG, scaled from 2-bit levels to 8-bit grey.

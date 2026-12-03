@@ -1,0 +1,231 @@
+//! The script language: one command per line, `#` starts a comment, and
+//! every command runs on virtual time.
+
+use crate::board::Width;
+use crate::devices::opto::Button;
+
+/// How long `press` holds a button down.
+pub const PRESS_US: u64 = 100_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Run for a span of virtual time.
+    Wait { us: u64 },
+    /// Run for a number of cycles, which is a number of steps while a core runs.
+    RunCycles(u64),
+    /// Hold a button down for `us`, then release it.
+    Press { button: Button, us: u64 },
+    /// Turn the wheel one position every 10 ms; positive is clockwise.
+    Turn(i32),
+    HoldSwitch(bool),
+    /// Run until either core executes at this address, after its memory
+    /// controller: 0xd31b4 and 0x100d31b4 are the same place.
+    RunUntil(u32),
+    /// Save the LCD as a PNG in the output directory.
+    Screenshot(String),
+    /// Name a memory location.
+    ProbeDefine { name: String, addr: u32, width: Width },
+    /// Record a probe's value in the log now.
+    Probe(String),
+    /// Record a probe's value every time an address executes from here on.
+    ProbeAt { addr: u32, name: String },
+    Log(String),
+    /// Stop and wait for GDB on this TCP port; the script goes on when GDB
+    /// detaches.
+    Gdb(u16),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub line: usize,
+    pub cmd: Command,
+}
+
+pub fn parse(text: &str) -> Result<Vec<Line>, String> {
+    let mut out = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        let src = raw.split('#').next().unwrap().trim();
+        if src.is_empty() {
+            continue;
+        }
+        let cmd = parse_line(src).map_err(|e| format!("line {}: {e}", i + 1))?;
+        out.push(Line { line: i + 1, cmd });
+    }
+    Ok(out)
+}
+
+fn parse_line(src: &str) -> Result<Command, String> {
+    let (word, rest) = src.split_once(char::is_whitespace).unwrap_or((src, ""));
+    let rest = rest.trim();
+    let args: Vec<&str> = rest.split_whitespace().collect();
+    let need = |n: usize| {
+        if args.len() == n {
+            Ok(())
+        } else {
+            Err(format!("`{word}` needs {n} argument{}", if n == 1 { "" } else { "s" }))
+        }
+    };
+    Ok(match word {
+        "wait" => {
+            need(1)?;
+            Command::Wait { us: duration(args[0])? }
+        }
+        "run-cycles" => {
+            need(1)?;
+            Command::RunCycles(number(args[0])?)
+        }
+        "press" => {
+            need(1)?;
+            Command::Press { button: button(args[0])?, us: PRESS_US }
+        }
+        "hold" => {
+            need(2)?;
+            Command::Press { button: button(args[0])?, us: duration(args[1])? }
+        }
+        "turn" => {
+            need(1)?;
+            Command::Turn(args[0].parse().map_err(|_| format!("not a number: {}", args[0]))?)
+        }
+        "hold-switch" => {
+            need(1)?;
+            Command::HoldSwitch(match args[0] {
+                "on" => true,
+                "off" => false,
+                other => return Err(format!("`hold-switch` takes on or off, not `{other}`")),
+            })
+        }
+        "run-until" => {
+            need(1)?;
+            Command::RunUntil(address(args[0])?)
+        }
+        "screenshot" => {
+            need(1)?;
+            let name = args[0];
+            if name.contains('/') || name.contains('\\') || name.starts_with('.') {
+                return Err(format!("a screenshot is a file name in the output directory, not `{name}`"));
+            }
+            Command::Screenshot(name.into())
+        }
+        "probe-define" => {
+            need(3)?;
+            let width = match args[2] {
+                "w8" => Width::W8,
+                "w16" => Width::W16,
+                "w32" => Width::W32,
+                other => return Err(format!("a probe width is w8, w16 or w32, not `{other}`")),
+            };
+            Command::ProbeDefine { name: args[0].into(), addr: address(args[1])?, width }
+        }
+        "probe" => {
+            need(1)?;
+            Command::Probe(args[0].into())
+        }
+        "probe-at" => {
+            need(2)?;
+            Command::ProbeAt { addr: address(args[0])?, name: args[1].into() }
+        }
+        "log" => Command::Log(rest.into()),
+        "gdb" => {
+            need(1)?;
+            Command::Gdb(args[0].parse().map_err(|_| format!("not a port: {}", args[0]))?)
+        }
+        other => return Err(format!("unknown command `{other}`")),
+    })
+}
+
+fn button(s: &str) -> Result<Button, String> {
+    Ok(match s {
+        "select" => Button::Select,
+        "menu" => Button::Menu,
+        "play" => Button::Play,
+        "next" => Button::Next,
+        "previous" => Button::Previous,
+        other => return Err(format!("unknown button `{other}`")),
+    })
+}
+
+fn number(s: &str) -> Result<u64, String> {
+    let r = match s.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(&hex.replace('_', ""), 16),
+        None => s.replace('_', "").parse(),
+    };
+    r.map_err(|_| format!("not a number: {s}"))
+}
+
+fn address(s: &str) -> Result<u32, String> {
+    u32::try_from(number(s)?).map_err(|_| format!("not a 32-bit address: {s}"))
+}
+
+fn duration(s: &str) -> Result<u64, String> {
+    let (n, scale) = if let Some(n) = s.strip_suffix("us") {
+        (n, 1)
+    } else if let Some(n) = s.strip_suffix("ms") {
+        (n, 1000)
+    } else if let Some(n) = s.strip_suffix('s') {
+        (n, 1_000_000)
+    } else {
+        return Err("a duration needs a unit: us, ms or s".into());
+    };
+    Ok(number(n)? * scale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_script_parses_to_its_commands_with_line_numbers() {
+        let text = "\
+# boot and open Music
+wait 10s
+press select   # past the Language menu
+hold menu 2s
+turn -14
+wait 250ms
+run-cycles 1000
+hold-switch on
+run-until 0x100d31b4
+screenshot main.png
+probe-define tracks 0x10400000 w16
+probe heap
+probe-at 0xb6f2c heap
+log library loaded
+gdb 9001
+";
+        let s = parse(text).unwrap();
+        let cmds: Vec<_> = s.iter().map(|l| (l.line, l.cmd.clone())).collect();
+        assert_eq!(
+            cmds,
+            vec![
+                (2, Command::Wait { us: 10_000_000 }),
+                (3, Command::Press { button: Button::Select, us: 100_000 }),
+                (4, Command::Press { button: Button::Menu, us: 2_000_000 }),
+                (5, Command::Turn(-14)),
+                (6, Command::Wait { us: 250_000 }),
+                (7, Command::RunCycles(1000)),
+                (8, Command::HoldSwitch(true)),
+                (9, Command::RunUntil(0x100d_31b4)),
+                (10, Command::Screenshot("main.png".into())),
+                (11, Command::ProbeDefine { name: "tracks".into(), addr: 0x1040_0000, width: Width::W16 }),
+                (12, Command::Probe("heap".into())),
+                (13, Command::ProbeAt { addr: 0xb6f2c, name: "heap".into() }),
+                (14, Command::Log("library loaded".into())),
+                (15, Command::Gdb(9001)),
+            ]
+        );
+    }
+
+    #[test]
+    fn errors_name_the_line() {
+        assert_eq!(parse("wait 1s\nfly away").unwrap_err(), "line 2: unknown command `fly`");
+        assert_eq!(parse("press thumb").unwrap_err(), "line 1: unknown button `thumb`");
+        assert_eq!(parse("wait 10").unwrap_err(), "line 1: a duration needs a unit: us, ms or s");
+        assert_eq!(parse("turn").unwrap_err(), "line 1: `turn` needs 1 argument");
+    }
+
+    #[test]
+    fn a_screenshot_name_cannot_leave_the_output_directory() {
+        assert!(parse("screenshot ../x.png").is_err());
+        assert!(parse("screenshot /tmp/x.png").is_err());
+    }
+}
