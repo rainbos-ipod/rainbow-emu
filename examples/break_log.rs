@@ -8,7 +8,8 @@
 //!
 //! Steps: `wait:<ms>`, `press:<button>`, `turn:<clicks>`, `arm`, `disarm`, `poke:<addr>:<hex bytes>`,
 //! `load:<addr>:<file>` (writes a file's bytes at an address), `shot:<file.png>` (saves the screen now) and
-//! `peek:<addr>:<words>` (prints words of RAM).
+//! `peek:<addr>:<words>` (prints words of RAM) and `chain:<addr>:<max>` (follows a singly linked list whose head
+//! is the word at `addr` and whose next pointer is each node's first word, and prints its length, up to `max`).
 //! `--mem reg:offset:words` also prints `words` words read at the register's value plus `offset` at each hit.
 //! `--set <pc>:<reg>:<offset>:<value>[:<reg>:<match>]` writes a 32-bit value at the register's value plus `offset`
 //! each time `<pc>` hits, optionally only while a second register equals `<match>`.
@@ -219,6 +220,17 @@ fn main() {
                     })
                     .collect();
                 println!("  @{base:08x}: {}", words.join(" "));
+            }
+            "chain" => {
+                let (addr, max) = arg.split_once(':').expect("chain:<addr>:<max>");
+                let (addr, max) = (num(addr) as u32, num(max));
+                let mut node = t.sys.board.peek(addr, Width::W32).unwrap_or(0) as u32;
+                let mut n = 0u64;
+                while node != 0 && n < max {
+                    n += 1;
+                    node = t.sys.board.peek(node, Width::W32).unwrap_or(0) as u32;
+                }
+                println!("  chain @{addr:08x}: {n}{}", if node != 0 { "+" } else { "" });
             }
             "shot" => std::fs::write(arg, rainbow_emu::screenshot_png(&t.sys)).unwrap(),
             _ => panic!("unknown step {s}"),
