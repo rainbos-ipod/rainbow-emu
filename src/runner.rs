@@ -138,6 +138,10 @@ impl<'a> Runner<'a> {
                 self.wait_us(*us)?;
                 self.sys.board.set_button(*button, false);
             }
+            Command::Button { button, down } => {
+                self.note(&format!("{} {}", if *down { "down" } else { "up" }, button_name(*button)));
+                self.sys.board.set_button(*button, *down);
+            }
             Command::Turn(n) => {
                 self.note(&format!("turn {n}"));
                 for _ in 0..n.unsigned_abs() {

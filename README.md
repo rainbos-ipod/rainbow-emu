@@ -79,6 +79,7 @@ A script has one command per line, and `#` starts a comment. Every command runs 
 | `run-cycles <n>` | Runs for `n` cycles |
 | `press <button>` | Holds `select`, `menu`, `play`, `next` or `previous` for 100 ms, then releases it |
 | `hold <button> <time>` | Holds a button for a span of time |
+| `down <button>`, `up <button>` | Presses or releases a button and leaves it so; `down` before any `wait` holds it from reset |
 | `turn <n>` | Turns the wheel `n` positions, one every 10 ms; negative is anticlockwise |
 | `hold-switch on\|off` | Sets the Hold switch |
 | `run-until <addr>` | Runs until either core is about to execute at `<addr>` |
