@@ -31,16 +31,12 @@ impl Player {
         self.wait_ms(900);
     }
 
-    /// One stroke of a finger: touch, turn one position every 10 ms, lift.
-    /// 3.1.1 ignores the first four positions of each stroke.
-    fn stroke(&mut self, clicks: i32) {
-        self.sys.board.touch_wheel(true);
-        self.wait_ms(10);
+    /// Turns the wheel one position every 10 ms, then waits for the screen.
+    fn turn(&mut self, clicks: i32) {
         for _ in 0..clicks.abs() {
             self.sys.board.turn_wheel(clicks.signum());
             self.wait_ms(10);
         }
-        self.sys.board.touch_wheel(false);
         self.wait_ms(500);
     }
 
@@ -103,9 +99,10 @@ fn stock_firmware_browses_a_library_plays_a_track_and_writes_back_a_clean_volume
     p.press(Button::Select);
     let music = p.screen("music");
     assert_eq!(p.highlighted_row(), Some(0), "Playlists");
-    p.stroke(16);
+    // The first four positions after boot do nothing; then five move a row.
+    p.turn(14);
     assert_eq!(p.highlighted_row(), Some(2), "Albums");
-    p.stroke(8);
+    p.turn(5);
     assert_eq!(p.highlighted_row(), Some(3), "Songs");
     p.screen("on-songs");
     p.press(Button::Select);
@@ -124,7 +121,7 @@ fn stock_firmware_browses_a_library_plays_a_track_and_writes_back_a_clean_volume
     // Now Playing shows track 4 of 100, because each track lasts one second.
     assert_eq!(
         [main_menu, music, songs, now_playing],
-        [0x6f7f_3ea9_c8b8_582b, 0xd4dd_229f_9c18_c55b, 0x01b6_52e9_c1a3_c7f2, 0xc3e2_39ec_aae5_18b8],
+        [0x6f7f_3ea9_c8b8_582b, 0xd4dd_229f_9c18_c55b, 0xa9f3_3179_5755_b6d7, 0x004a_4458_3aa6_7f53],
         "screens changed; compare target/tmp/menu with the descriptions in the README"
     );
     assert_eq!(p.sys.ctx.unimplemented_accesses().count(), 0);

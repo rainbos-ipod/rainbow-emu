@@ -11,8 +11,6 @@ how the hardware behaves. Where rainbow-emu departs from clicky:
   virtual time by one cycle; `--cycles-per-us` sets how many cycles make a microsecond (default 80). Timers,
   the RTC and the PCF50605's clock run on that clock, so two runs with the same inputs are identical. When both
   cores sleep, time skips to the next scheduled event, unless a DMA channel is running.
-- **A finger on the click wheel.** Bit 30 of the wheel status is set only while the wheel is touched; clicky
-  always sets it. 3.1.1 counts turns only between two touched samples (see [Input](#input)).
 - **Battery power by default.** clicky leaves the power pins unwired, which 3.1.1 reads as FireWire power.
 - **Testing features built in**: a device-access trace, screenshots, and stopping when a screen has been drawn.
 
@@ -44,16 +42,21 @@ menu.
 ## Input
 
 `Board` has the click wheel and Hold switch: `set_button(Button, pressed)` for Select, Next, Previous, Play and
-Menu, `touch_wheel(touched)`, `turn_wheel(clicks)` with 96 positions to a turn, and `set_hold(engaged)`, which
+Menu, `turn_wheel(clicks)` with 96 positions to a turn, and `set_hold(engaged)`, which
 sets GPIO A5 and the wheel's status together. Each change raises the wheel's interrupt. `System::run_for_us`
 runs for a span of virtual time, so a test can hold a button down. Scripted input from the command line is
 ticket 0041's.
 
-A turn of the wheel is a stroke: touch, move one position at a time, lift. 3.1.1's wheel code at `0x862dc`
-takes the difference between two touched samples, wrapped into -72 to 72, and ignores differences above 35. While the threshold is 3, which it is after
-each lift, it adds small differences to a dead-zone count. Once that count passes 3 it drops the threshold to
-0 and discards the count, so the first four positions of a stroke do nothing and every later one counts. An
-8-position stroke, one position every 10 ms, moves a list by about one row; `tests/menu.rs` uses 16 and 8.
+Bit 30 of the wheel status means a finger is on the wheel. As in clicky, it is always set: the real wheel
+reports no position unless it is touched, so any turn of the emulated wheel implies a finger on it. It can be
+cleared between turns later if a test needs that.
+
+3.1.1's wheel code at `0x862dc` takes the difference between two touched samples, wrapped into -72 to 72, and
+ignores differences above 35. While its threshold is 3, which it is after any untouched sample and at boot, it
+adds small differences to a dead-zone count. Once that count passes 3 it drops the threshold to 0 and discards
+the count. With bit 30 always set, that dead zone happens once after boot: the first four positions do nothing,
+and from then on every five positions, one every 10 ms, move a list by one row. `tests/menu.rs` turns 14
+positions to move two rows from the top, then 5 for one more.
 
 ## Counting instructions
 
@@ -82,8 +85,8 @@ identical, and that the firmware made no access the emulator does not model.
 
 `tests/menu.rs` also needs `RAINBOW_LIBRARY`, a 100-track image from rainbos-4g's `testlib` made with `--audio`,
 and macOS's `fsck_msdos`. On board `0x00050013` on battery, it presses Select past the Language menu to the main
-menu ("iPod": Music, Extras, Settings, Shuffle Songs, Backlight), opens Music, strokes the wheel down to Songs,
-opens the song list, and starts its first song. It checks the highlighted row after each stroke, the hashes of
+menu ("iPod": Music, Extras, Settings, Shuffle Songs, Backlight), opens Music, turns the wheel down to Songs,
+opens the song list, and starts its first song. It checks the highlighted row after each turn, the hashes of
 the main menu, Music, Songs and Now Playing screens, and that the I2S FIFO played at least three of the four seconds after
 the press. It then writes the disk back to a copy of the image, checks that the copy equals the drive's image,
 and that `fsck_msdos` finds a clean volume with more files than before: first boot adds `SysInfo`, `Contacts`,
@@ -104,7 +107,7 @@ and that `fsck_msdos` finds a clean volume with more files than before: first bo
 | PP controller | `0x70000000` | Chip ID `PP5020D` |
 | Mono LCD bridge and HD66753 | `0x70003000` | |
 | I2C with PCF50605 and WM8975 | `0x7000c000` | PCF50605 clock starts at 2026-01-01 00:00 UTC |
-| Click wheel controller | `0x7000c100` | Five buttons, touch, 96 wheel positions, Hold |
+| Click wheel controller | `0x7000c100` | Five buttons, 96 wheel positions, Hold. Always touched, as in clicky |
 | IDE controller and drive | `0xc3000000` | PIO and the controller's DMA engine; written sectors are tracked for write-back |
 | APB DMA | `0x6000a000` | Four channels, flow control on request lines, end-of-block interrupt on line 26. Double buffering is not modelled |
 | I2S output | `0x70002800` | A 16-slot FIFO that plays one frame per 1/44,100 s of virtual time and requests DMA. Frames are counted, not played |
@@ -176,9 +179,6 @@ words. Every register sees the same sequence of values except these:
 - the CPU ID register, which different code reads as a byte or a word, with the same value;
 - the LCD data register, because of the icon;
 - the IDE data register, because of the IDENTIFY words.
-
-Since E1, one more value differs: the wheel status that 3.1.1 reads once at `0x14964c` is `0x8000001a` here and
-`0xc000001a` in clicky, because no finger is on the wheel.
 
 Two runs of rainbow-emu produce byte-identical traces and screens. Boards `0x00050013` and `0x00050014` produce
 identical traces up to the first screen: before then, 3.1.1 only checks that the revision's top half is 5.

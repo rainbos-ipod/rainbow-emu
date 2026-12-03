@@ -1,10 +1,14 @@
 //! The click wheel ("opto") controller. Its interrupt shares line 40 with
-//! I2C. Every change of a button, the wheel, touch or Hold raises the
-//! interrupt, as in clicky.
+//! I2C. Every change of a button, the wheel or Hold raises the interrupt, as
+//! in clicky.
 //!
-//! Unlike clicky, bit 30 is set only while a finger is on the wheel. 3.1.1's
-//! wheel code (0x862dc) counts movement only between two samples that both
-//! have it, so a stroke is touch, turn, release.
+//! Bit 30 of the status means a finger is on the wheel. As in clicky, it is
+//! always set: the wheel reports no position unless it is touched, so any turn
+//! of the emulated wheel implies a finger on it. 3.1.1's wheel code (0x862dc)
+//! counts movement only between two touched samples, and after each untouched
+//! sample it ignores the first four positions of the next turn. With the bit
+//! always set, that dead zone happens once after boot. Clearing the bit
+//! between turns would bring it back for every turn, if a test ever needs it.
 
 use crate::ctx::{Access, Ctx};
 use crate::devices::Dev;
@@ -30,8 +34,6 @@ pub struct Opto {
     pub hold_off: bool,
     pub buttons: u32,
     pub wheel: u32,
-    /// A finger is on the wheel.
-    pub touched: bool,
 }
 
 impl Opto {
@@ -43,7 +45,6 @@ impl Opto {
             hold_off: true,
             buttons: 0,
             wheel: 0,
-            touched: false,
         }
     }
 
@@ -63,11 +64,6 @@ impl Opto {
         self.irq = true;
     }
 
-    pub fn set_touch(&mut self, touched: bool) {
-        self.touched = touched;
-        self.irq = true;
-    }
-
     /// Sets the opto side of the Hold switch. GPIO A5 carries the other side.
     pub fn set_hold(&mut self, engaged: bool) {
         self.hold_off = !engaged;
@@ -81,7 +77,7 @@ impl Opto {
         (if self.hold_off { 0x1a } else { 0 })
             | (self.buttons & 0x1f) << 8
             | (self.wheel & 0x7f) << 16
-            | (self.touched as u32) << 30
+            | 1 << 30
             | (self.hold_off as u32) << 31
     }
 }
@@ -138,7 +134,7 @@ mod tests {
     #[test]
     fn idle_wheel_reports_hold_off_and_nothing_pressed() {
         let mut o = Opto::new();
-        assert_eq!(status(&mut o), 0x8000_001a);
+        assert_eq!(status(&mut o), 0xc000_001a);
     }
 
     #[test]
@@ -146,11 +142,11 @@ mod tests {
         let mut o = Opto::new();
         o.set_button(Button::Menu, true);
         assert!(o.irq);
-        assert_eq!(status(&mut o), 0x8000_101a);
+        assert_eq!(status(&mut o), 0xc000_101a);
         o.irq = false;
         o.set_button(Button::Menu, false);
         assert!(o.irq);
-        assert_eq!(status(&mut o), 0x8000_001a);
+        assert_eq!(status(&mut o), 0xc000_001a);
     }
 
     #[test]
@@ -172,18 +168,10 @@ mod tests {
     }
 
     #[test]
-    fn a_finger_on_the_wheel_sets_bit_30() {
-        let mut o = Opto::new();
-        o.set_touch(true);
-        assert!(o.irq);
-        assert_eq!(status(&mut o), 0xc000_001a);
-    }
-
-    #[test]
     fn hold_clears_the_hold_bits() {
         let mut o = Opto::new();
         o.set_hold(true);
         assert!(o.irq);
-        assert_eq!(status(&mut o), 0);
+        assert_eq!(status(&mut o), 0x4000_0000);
     }
 }
