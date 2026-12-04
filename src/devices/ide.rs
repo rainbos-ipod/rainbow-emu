@@ -36,8 +36,31 @@ enum State {
     WriteReady,
 }
 
+/// What the drive says it is in its IDENTIFY reply. Firmware that tells flash
+/// adapters from hard disks reads the model, the firmware revision and word 217,
+/// the rotation rate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiskKind {
+    /// The stock 4G's Toshiba MK2004GAL, which leaves the rotation rate unreported.
+    #[default]
+    Hdd,
+    /// An iFlash SD adapter, as in the development player: non-rotating.
+    Flash,
+}
+
+impl DiskKind {
+    pub fn parse(s: &str) -> Option<DiskKind> {
+        match s {
+            "hdd" => Some(DiskKind::Hdd),
+            "flash" => Some(DiskKind::Flash),
+            _ => None,
+        }
+    }
+}
+
 pub struct Drive {
     pub image: Vec<u8>,
+    pub kind: DiskKind,
     /// Sectors written since the last write-back.
     dirty: BTreeSet<u64>,
     state: State,
@@ -63,6 +86,7 @@ impl Drive {
     pub fn new(image: Vec<u8>) -> Drive {
         Drive {
             image,
+            kind: DiskKind::Hdd,
             dirty: BTreeSet::new(),
             state: State::Idle,
             pos: 0,
@@ -248,8 +272,13 @@ impl Drive {
             }
         };
         ascii(&mut w[10..20], b"RAINBOWEMU0001");
-        ascii(&mut w[23..27], b"0.1");
-        ascii(&mut w[27..47], b"rainbow-emu disk");
+        let (firmware, model, rotation): (&[u8], &[u8], u16) = match self.kind {
+            DiskKind::Hdd => (b"JC102A", b"TOSHIBA MK2004GAL", 0),
+            DiskKind::Flash => (b"iFlash85", b"iFlash SD", 0x0001),
+        };
+        ascii(&mut w[23..27], firmware);
+        ascii(&mut w[27..47], model);
+        w[217] = rotation;
         w[22] = 4;
         w[47] = 1;
         w[49] = 0x0b00;
@@ -519,6 +548,38 @@ impl Dev for Eide {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn identify_words(kind: DiskKind) -> Vec<u16> {
+        let mut ctx = Ctx::new(80);
+        let mut e = Eide::new(vec![0; 64 << 20]);
+        e.drive.kind = kind;
+        e.w32(&mut ctx, 0x1fc, 0xec);
+        (0..256).map(|_| e.drive.data_read16(&mut ctx)).collect()
+    }
+
+    fn ata_string(words: &[u16]) -> String {
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+        String::from_utf8(bytes).unwrap().trim_end().to_string()
+    }
+
+    #[test]
+    fn identify_reports_the_disk_kind() {
+        let hdd = identify_words(DiskKind::Hdd);
+        let flash = identify_words(DiskKind::Flash);
+        assert_eq!(ata_string(&hdd[27..47]), "TOSHIBA MK2004GAL");
+        assert_eq!(ata_string(&hdd[23..27]), "JC102A");
+        assert_eq!(hdd[217], 0);
+        assert_eq!(hdd[0], 0x0040);
+        assert_eq!(hdd[83] & 1 << 2, 0);
+        assert_eq!([hdd[163], hdd[168], hdd[169]], [0, 0, 0]);
+        assert_eq!(ata_string(&flash[27..47]), "iFlash SD");
+        assert_eq!(ata_string(&flash[23..27]), "iFlash85");
+        assert_eq!(flash[217], 0x0001);
+        for i in [1, 3, 4, 5, 6, 54, 55, 56, 57, 58, 60, 61] {
+            assert_eq!(hdd[i], flash[i], "word {i}");
+        }
+        assert_eq!(hdd[60] as u32 | (hdd[61] as u32) << 16, 64 << 11);
+    }
 
     #[test]
     fn dma_control_keeps_only_known_bits() {

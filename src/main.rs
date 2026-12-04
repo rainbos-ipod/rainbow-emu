@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use std::path::Path;
 
 use rainbow_emu::board::{Power, Trace};
+use rainbow_emu::devices::ide::DiskKind;
 use rainbow_emu::runner::Runner;
 use rainbow_emu::system::{Config, Stop, System};
 
@@ -16,6 +17,8 @@ usage: rainbow-emu --firmware <file> [options]
   --write-back           when the run ends, write the sectors the firmware wrote
                          into the --disk file
   --save-disk <file>     when the run ends, write the whole disk to <file>
+  --disk-kind <kind>     what the drive reports in IDENTIFY: hdd (a Toshiba
+                         MK2004GAL) or flash (an iFlash adapter) (default hdd)
   --board <rev>          0x50013 or 0x50014 (default 0x50014)
   --power <source>       battery, firewire or usb (default battery)
   --cycles-per-us <n>    instructions per virtual microsecond (default 80)
@@ -91,6 +94,10 @@ fn parse_args() -> Result<Args, String> {
             "--power" => {
                 let v = val()?;
                 a.cfg.power = Power::parse(&v).ok_or(format!("unknown power source {v}"))?;
+            }
+            "--disk-kind" => {
+                let v = val()?;
+                a.cfg.disk_kind = DiskKind::parse(&v).ok_or(format!("unknown disk kind {v}"))?;
             }
             "--blank-disk-mib" => a.blank_mib = parse_num(&val()?)? as usize,
             "--board" => a.cfg.board_rev = parse_num(&val()?)? as u32,

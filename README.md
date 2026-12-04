@@ -40,6 +40,18 @@ in about 2 s on an M-series Mac.
 for about a minute of virtual time switches to the full-screen "Charging" battery. On battery it stays on its
 menu.
 
+`--disk-kind` sets what the drive reports in its IDENTIFY reply, so firmware that tells flash adapters from hard
+disks can be tested both ways. `hdd`, the default, reports the stock 4G's Toshiba MK2004GAL: model
+`TOSHIBA MK2004GAL`, firmware revision `JC102A`, and word 217, the rotation rate, as 0 (not reported, as 2004
+drives do). `flash` reports an iFlash adapter as the development player does: model `iFlash SD`, firmware
+revision `iFlash85`, and word 217 as 1 (non-rotating). Both report the same geometry and capacity. In Rust tests,
+set `Config::disk_kind`.
+
+```sh
+rainbow-emu --firmware Firmware-4.3.1.1 --disk lib100-audio.img --disk-kind flash \
+    --script scripts/library-songs.txt --out runs/songs-flash
+```
+
 ## Input
 
 `Board` has the click wheel and Hold switch: `set_button(Button, pressed)` for Select, Next, Previous, Play and
@@ -256,7 +268,7 @@ Up to the first screen, every difference has one of these causes:
   at different instructions. Polling loops go round a different number of times, and work moves relative to
   timer ticks. Each interrupt is handled the same way in both. For example, the GPIO A6 interrupt the firmware
   takes right after enabling it at `0xcafb4` produces the same accesses and values in both.
-- **The drive's identity.** IDENTIFY returns "rainbow-emu disk" and its own serial number, where clicky
+- **The drive's identity.** IDENTIFY returned "rainbow-emu disk" and its own serial number at the time, where clicky
   returns "clickydrive".
 - **The battery icon's charging animation**, whose frame depends on time. On the finished Language menu
   the two screens differ only in the icon, rows 4 to 13 and columns 134 to 141.

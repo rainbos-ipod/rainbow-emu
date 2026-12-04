@@ -5,7 +5,7 @@ use armv4t_emu::{reg, Cpu, Exception, Memory, Mode};
 
 use crate::board::{Board, Power, Watch, WatchKind, Width};
 use crate::ctx::{Core, Ctx, Event, NEVER};
-use crate::devices::ide::DmaWord;
+use crate::devices::ide::{DiskKind, DmaWord};
 use crate::devices::memcon::{alias_sdram, Kind};
 
 pub struct Config {
@@ -16,6 +16,8 @@ pub struct Config {
     /// Unix time the PCF50605's clock starts at.
     pub rtc_epoch: u64,
     pub power: Power,
+    /// What the drive reports in its IDENTIFY reply.
+    pub disk_kind: DiskKind,
 }
 
 impl Default for Config {
@@ -25,6 +27,7 @@ impl Default for Config {
             cycles_per_us: 80,
             rtc_epoch: 1_767_225_600, // 2026-01-01 00:00:00 UTC
             power: Power::Battery,
+            disk_kind: DiskKind::Hdd,
         }
     }
 }
@@ -131,6 +134,7 @@ impl System {
             next_core: 0,
             resume_past: None,
         };
+        sys.board.eide.drive.kind = cfg.disk_kind;
         crate::hle::boot(firmware, &mut sys.board, &mut sys.ctx, &mut sys.cpu, &mut sys.cop, cfg.board_rev)?;
         Ok(sys)
     }
