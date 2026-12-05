@@ -6,10 +6,11 @@
 //!     [--mem r8:0:8] [--max 200] [--shot out.png] --do wait:10000 --do press:select --do turn:9 --do arm
 //!     --do press:select --do wait:2000
 //!
-//! Steps: `wait:<ms>`, `press:<button>`, `turn:<clicks>`, `arm`, `disarm`, `poke:<addr>:<hex bytes>`,
-//! `load:<addr>:<file>` (writes a file's bytes at an address), `shot:<file.png>` (saves the screen now) and
-//! `peek:<addr>:<words>` (prints words of RAM) and `chain:<addr>:<max>` (follows a singly linked list whose head
-//! is the word at `addr` and whose next pointer is each node's first word, and prints its length, up to `max`).
+//! Steps: `wait:<ms>`, `press:<button>`, `hold:<button>:<ms>` (holds a button that long, then waits 900 ms),
+//! `turn:<clicks>`, `arm`, `disarm`, `poke:<addr>:<hex bytes>`, `load:<addr>:<file>` (writes a file's bytes at an
+//! address), `shot:<file.png>` (saves the screen now) and `peek:<addr>:<words>` (prints words of RAM) and
+//! `chain:<addr>:<max>` (follows a singly linked list whose head is the word at `addr` and whose next pointer is
+//! each node's first word, and prints its length, up to `max`).
 //! `--mem reg:offset:words` also prints `words` words read at the register's value plus `offset` at each hit.
 //! `--set <pc>:<reg>:<offset>:<value>[:<reg>:<match>]` writes a 32-bit value at the register's value plus `offset`
 //! each time `<pc>` hits, optionally only while a second register equals `<match>`.
@@ -187,6 +188,13 @@ fn main() {
                 t.sys.board.set_button(button(arg), true);
                 t.run_us(100_000);
                 t.sys.board.set_button(button(arg), false);
+                t.run_us(900_000);
+            }
+            "hold" => {
+                let (b, ms) = arg.split_once(':').expect("hold:<button>:<ms>");
+                t.sys.board.set_button(button(b), true);
+                t.run_us(num(ms) * 1000);
+                t.sys.board.set_button(button(b), false);
                 t.run_us(900_000);
             }
             "turn" => {
