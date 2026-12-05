@@ -37,6 +37,15 @@ pub struct Runner<'a> {
     probe_at: Vec<(u32, String)>,
     /// Runs GDB on a port when a script asks; the runner goes on when it returns.
     pub gdb: Option<GdbServer<'a>>,
+    record: Option<Recording>,
+}
+
+/// A `record` in progress: its file name, where it starts in the I2S
+/// recording, and whether it turned that recording on.
+struct Recording {
+    name: String,
+    start: usize,
+    started_it: bool,
 }
 
 impl<'a> Runner<'a> {
@@ -51,6 +60,7 @@ impl<'a> Runner<'a> {
             probes,
             probe_at: Vec::new(),
             gdb: None,
+            record: None,
         }
     }
 
@@ -110,12 +120,33 @@ impl<'a> Runner<'a> {
         self.run_to(end, None).map(|_| ())
     }
 
+    /// Writes the recording in progress to its file and ends it.
+    fn record_stop(&mut self) -> Result<(), String> {
+        let r = self.record.take().ok_or("nothing is recording")?;
+        let i2s = &mut self.sys.board.i2s;
+        let frames = i2s.recording.as_ref().map_or(&[][..], |f| &f[r.start..]);
+        let path = self.out.join(&r.name);
+        let n = frames.len();
+        let wav = crate::wav::encode(frames, crate::devices::i2s::SAMPLE_RATE as u32);
+        if r.started_it {
+            i2s.recording = None;
+        }
+        std::fs::write(&path, wav).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.note(&format!("record-stop: {n} frames to {}", r.name));
+        Ok(())
+    }
+
     /// Runs the script, then writes run.log to the output directory, with
-    /// the error last if a command failed.
+    /// the error last if a command failed. A recording still going at the end
+    /// is written too.
     pub fn run(&mut self, script: &[Line]) -> Result<(), String> {
-        let result = script
+        let mut result = script
             .iter()
             .try_for_each(|l| self.command(&l.cmd).map_err(|e| format!("line {}: {e}", l.line)));
+        if self.record.is_some() {
+            let stopped = self.record_stop();
+            result = result.and(stopped);
+        }
         match &result {
             Ok(()) => self.note("end of script"),
             Err(e) => self.note(&format!("error: {e}")),
@@ -165,6 +196,17 @@ impl<'a> Runner<'a> {
                 std::fs::write(&path, crate::screenshot_png(self.sys)).map_err(|e| format!("{}: {e}", path.display()))?;
                 self.note(&format!("screenshot {name}"));
             }
+            Command::Record(name) => {
+                if let Some(r) = &self.record {
+                    return Err(format!("already recording to {}", r.name));
+                }
+                let i2s = &mut self.sys.board.i2s;
+                let started_it = i2s.recording.is_none();
+                let start = i2s.recording.get_or_insert_with(Vec::new).len();
+                self.record = Some(Recording { name: name.clone(), start, started_it });
+                self.note(&format!("record {name}"));
+            }
+            Command::RecordStop => self.record_stop()?,
             Command::ProbeDefine { name, addr, width } => {
                 self.probes.insert(name.clone(), Probe { addr: *addr, width: *width });
             }

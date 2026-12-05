@@ -1,6 +1,7 @@
 //! The I2S controller's output side. Its 16-slot FIFO drains one frame per
 //! sample period of virtual time at 44.1 kHz, as in clicky, and asks APB DMA
-//! for more when enough slots are free. The samples are counted, not played.
+//! for more when enough slots are free. The samples are counted, and kept
+//! while `recording` is set.
 
 use std::collections::VecDeque;
 
@@ -8,7 +9,7 @@ use crate::ctx::{Access, Ctx};
 use crate::devices::Dev;
 
 const FIFO_SLOTS: usize = 16;
-const SAMPLE_RATE: u64 = 44_100;
+pub const SAMPLE_RATE: u64 = 44_100;
 
 const CONTROL_RESET: u32 = 1 << 31;
 const CONTROL_FIFO1_TX: u32 = 1 << 29;
@@ -27,6 +28,8 @@ pub struct I2s {
     pub drq: bool,
     /// Frames the FIFO has played out since start-up.
     pub frames_played: u64,
+    /// While set, every FIFO word played, in order.
+    pub recording: Option<Vec<u32>>,
 }
 
 impl I2s {
@@ -41,6 +44,7 @@ impl I2s {
             drained_since_epoch: 0,
             drq: false,
             frames_played: 0,
+            recording: None,
         };
         i2s.update_drq();
         i2s
@@ -63,9 +67,18 @@ impl I2s {
         } else {
             self.drained_since_epoch += due;
         }
-        self.fifo.drain(..n);
+        let played = self.fifo.drain(..n);
+        match &mut self.recording {
+            Some(r) => r.extend(played),
+            None => drop(played),
+        }
         self.frames_played += n as u64;
         self.update_drq();
+    }
+
+    /// A WAV of what was recorded, at the rate the FIFO plays.
+    pub fn recording_wav(&self) -> Option<Vec<u8>> {
+        self.recording.as_ref().map(|r| crate::wav::encode(r, SAMPLE_RATE as u32))
     }
 
     fn update_drq(&mut self) {
