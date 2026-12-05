@@ -32,6 +32,8 @@ usage: rainbow-emu --firmware <file> [options]
   --trace <file>         write each device access to <file>
   --trace-limit <n>      stop tracing after n device accesses
   --screenshot <file>    write the LCD to <file> as PNG at the end
+  --wav <file>           write everything the I2S output played to <file> at the end,
+                         as a 16-bit stereo WAV
   --quiet                do not report unimplemented accesses as they happen
 ";
 
@@ -52,6 +54,7 @@ struct Args {
     trace: Option<String>,
     trace_limit: u64,
     screenshot: Option<String>,
+    wav: Option<String>,
     quiet: bool,
 }
 
@@ -81,6 +84,7 @@ fn parse_args() -> Result<Args, String> {
         trace: None,
         trace_limit: u64::MAX,
         screenshot: None,
+        wav: None,
         quiet: false,
     };
     let mut it = std::env::args().skip(1);
@@ -112,6 +116,7 @@ fn parse_args() -> Result<Args, String> {
             "--trace" => a.trace = Some(val()?),
             "--trace-limit" => a.trace_limit = parse_num(&val()?)?,
             "--screenshot" => a.screenshot = Some(val()?),
+            "--wav" => a.wav = Some(val()?),
             "--quiet" => a.quiet = true,
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown option {other}")),
@@ -146,6 +151,9 @@ fn run(a: Args) -> Result<(), String> {
     };
     let mut sys = System::new(&a.cfg, &firmware, disk)?;
     sys.ctx.quiet = a.quiet;
+    if a.wav.is_some() {
+        sys.board.i2s.recording = Some(Vec::new());
+    }
     if let Some(path) = &a.trace {
         let f = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
         sys.board.trace = Some(Trace {
@@ -198,6 +206,11 @@ fn run(a: Args) -> Result<(), String> {
     }
     if let Some(path) = &a.screenshot {
         std::fs::write(path, rainbow_emu::screenshot_png(&sys)).map_err(|e| format!("{path}: {e}"))?;
+    }
+
+    if let Some(path) = &a.wav {
+        let wav = sys.board.i2s.recording_wav().expect("--wav records from reset");
+        std::fs::write(path, wav).map_err(|e| format!("{path}: {e}"))?;
     }
 
     use rainbow_emu::ctx::Core;

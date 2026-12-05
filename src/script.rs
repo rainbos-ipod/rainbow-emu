@@ -26,6 +26,10 @@ pub enum Command {
     RunUntil(u32),
     /// Save the LCD as a PNG in the output directory.
     Screenshot(String),
+    /// Start keeping what the I2S output plays, for a WAV in the output directory.
+    Record(String),
+    /// Write the recording and stop keeping samples.
+    RecordStop,
     /// Name a memory location.
     ProbeDefine { name: String, addr: u32, width: Width },
     /// Record a probe's value in the log now.
@@ -107,11 +111,15 @@ fn parse_line(src: &str) -> Result<Command, String> {
         }
         "screenshot" => {
             need(1)?;
-            let name = args[0];
-            if name.contains('/') || name.contains('\\') || name.starts_with('.') {
-                return Err(format!("a screenshot is a file name in the output directory, not `{name}`"));
-            }
-            Command::Screenshot(name.into())
+            Command::Screenshot(out_file("a screenshot", args[0])?)
+        }
+        "record" => {
+            need(1)?;
+            Command::Record(out_file("a recording", args[0])?)
+        }
+        "record-stop" => {
+            need(0)?;
+            Command::RecordStop
         }
         "probe-define" => {
             need(3)?;
@@ -138,6 +146,13 @@ fn parse_line(src: &str) -> Result<Command, String> {
         }
         other => return Err(format!("unknown command `{other}`")),
     })
+}
+
+fn out_file(what: &str, name: &str) -> Result<String, String> {
+    if name.contains('/') || name.contains('\\') || name.starts_with('.') {
+        return Err(format!("{what} is a file name in the output directory, not `{name}`"));
+    }
+    Ok(name.into())
 }
 
 fn button(s: &str) -> Result<Button, String> {
@@ -200,6 +215,8 @@ log library loaded
 gdb 9001
 down menu
 up play
+record tone.wav
+record-stop
 ";
         let s = parse(text).unwrap();
         let cmds: Vec<_> = s.iter().map(|l| (l.line, l.cmd.clone())).collect();
@@ -222,6 +239,8 @@ up play
                 (15, Command::Gdb(9001)),
                 (16, Command::Button { button: Button::Menu, down: true }),
                 (17, Command::Button { button: Button::Play, down: false }),
+                (18, Command::Record("tone.wav".into())),
+                (19, Command::RecordStop),
             ]
         );
     }
@@ -238,5 +257,6 @@ up play
     fn a_screenshot_name_cannot_leave_the_output_directory() {
         assert!(parse("screenshot ../x.png").is_err());
         assert!(parse("screenshot /tmp/x.png").is_err());
+        assert!(parse("record ../x.wav").is_err());
     }
 }

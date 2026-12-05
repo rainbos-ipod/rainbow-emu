@@ -13,6 +13,7 @@ pub mod png;
 pub mod runner;
 pub mod script;
 pub mod system;
+pub mod wav;
 
 /// The LCD as a PNG, scaled from 2-bit levels to 8-bit grey.
 pub fn screenshot_png(sys: &system::System) -> Vec<u8> {

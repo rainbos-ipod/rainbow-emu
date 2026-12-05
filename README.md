@@ -96,6 +96,8 @@ A script has one command per line, and `#` starts a comment. Every command runs 
 | `hold-switch on\|off` | Sets the Hold switch |
 | `run-until <addr>` | Runs until either core is about to execute at `<addr>` |
 | `screenshot <name>` | Saves the LCD as a PNG in the output directory |
+| `record <name>` | Starts recording what the I2S output plays, for a WAV in the output directory |
+| `record-stop` | Writes the recording to its WAV and stops it. A recording still going when the script ends is written then |
 | `probe-define <name> <addr> w8\|w16\|w32` | Names a memory location. `heap`, free heap at `0x103ca088`, is built in |
 | `probe <name>` | Writes the probe's value to `run.log` |
 | `probe-at <addr> <name>` | From here on, writes the probe's value each time `<addr>` is about to execute |
@@ -109,6 +111,28 @@ Addresses in `run-until`, `probe-at` and breakpoints match the address a core ex
 address after the core's memory controller. 3.1.1 runs its code through the controller's alias of SDRAM at address
 0, so the database parse driver executes at `0xd31b4`, and `0x100d31b4`, its SDRAM address in the research notes,
 stops there too. Probe addresses are physical.
+
+## Recording the audio output
+
+`--wav <file>` writes every frame the I2S output played, from reset to the end of the run, to `<file>` as a
+16-bit stereo PCM WAV. A script's `record <name>` and `record-stop` write the frames played between them. Both
+work with a script at once. The file holds exactly the samples the firmware wrote into the FIFO and the FIFO
+played, in order: nothing is added for an underrun or for time the output is off, and nothing is dropped except
+a sample written to a full FIFO, which clicky drops too. The header's rate is 44,100 Hz, the rate the FIFO plays at;
+the WM8975's rate registers are not modelled. Each FIFO word is one frame in the packed 16-bit format 3.1.1
+selects (FIFO format 7 in the I2S control register), and the file takes the low half as left and the high half
+as right, as Rockbox's PP502x driver does. At the first-boot volume, the samples arrive exactly as the track
+holds them; whether other volumes scale them in the FIFO is not yet checked.
+
+```sh
+testlib --tracks 100 --tone 441 --out tone441.img      # rainbos-4g/tools/testlib
+rainbow-emu --firmware Firmware-4.3.1.1 --disk tone441.img --board 0x50013 \
+    --script scripts/tone.txt --out runs/tone --wav runs/tone/whole.wav
+```
+
+`scripts/tone.txt` plays the first song of a tone library and records 3 s to `tone.wav`. Stock 3.1.1 plays
+testlib's 1-second WAV tracks sample for sample, but stops each 1,152 frames short of its end and plays about
+2,000 to 4,000 frames of silence between tracks.
 
 On a 100-track library, free heap is 27,247,000 bytes when the parse driver starts, 26,804,368 after the import,
 and 1,882,144 at 10 s, once the menus are up.
@@ -177,7 +201,9 @@ at the end.
 
 ```sh
 testlib --tracks 100 --audio --out lib100-audio.img      # rainbos-4g/tools/testlib
-RAINBOW_FIRMWARE=path/to/Firmware-4.3.1.1 RAINBOW_LIBRARY=lib100-audio.img cargo test --release
+testlib --tracks 100 --tone 441 --out tone441.img
+RAINBOW_FIRMWARE=path/to/Firmware-4.3.1.1 RAINBOW_LIBRARY=lib100-audio.img RAINBOW_TONE_LIBRARY=tone441.img \
+    cargo test --release
 ```
 
 The unit tests need nothing. `tests/boot.rs` needs Apple's firmware, which is not in this repository; without
@@ -187,6 +213,12 @@ identical, and that the firmware made no access the emulator does not model.
 `tests/script.rs` runs `scripts/library-songs.txt` twice through the same `Runner` the command line uses, checks
 that the two output directories are byte-identical, that the run stopped at the parse driver, and that free heap
 falls during the import and again after it. It needs `RAINBOW_LIBRARY` as below and takes about 8 s.
+
+`tests/wav.rs` needs `RAINBOW_TONE_LIBRARY`, an image made with `testlib --tracks 100 --tone 441`. It runs
+`scripts/tone.txt` twice through the command line with `--wav`, checks that both runs wrote byte-identical
+`tone.wav` and `--wav` files, that the script's recording is the end of the `--wav` one, and that the first
+track holds 396 rising zero crossings in 39,600 frames (441 Hz), the same in both channels, with a peak of 16,384
+(-6.02 dBFS, the level testlib writes) and the matching RMS. It takes about 17 s.
 
 `tests/menu.rs` also needs `RAINBOW_LIBRARY`, a 100-track image from rainbos-4g's `testlib` made with `--audio`,
 and macOS's `fsck_msdos`. On board `0x00050013` on battery, it presses Select past the Language menu to the main
@@ -215,7 +247,7 @@ and that `fsck_msdos` finds a clean volume with more files than before: first bo
 | Click wheel controller | `0x7000c100` | Five buttons, 96 wheel positions, Hold. Always touched, as in clicky |
 | IDE controller and drive | `0xc3000000` | PIO and the controller's DMA engine; written sectors are tracked for write-back |
 | APB DMA | `0x6000a000` | Four channels, flow control on request lines, end-of-block interrupt on line 26. Double buffering is not modelled |
-| I2S output | `0x70002800` | A 16-slot FIFO that plays one frame per 1/44,100 s of virtual time and requests DMA. Frames are counted, not played |
+| I2S output | `0x70002800` | A 16-slot FIFO that plays one frame per 1/44,100 s of virtual time and requests DMA. Frames are counted, and recorded for `--wav` and `record` |
 | FireWire | `0xc6000000` | Registers only |
 | AHB DMA, USB, PWM | | Registers that keep what is written. 3.1.1 only stops the AHB DMA channels |
 | Flash ROM | `0x00000000` | The two words RetailOS reads, as clicky's simulated mode answers them |
