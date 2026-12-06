@@ -243,7 +243,9 @@ impl Drive {
 
     fn start_write(&mut self, ctx: &mut Ctx, dma: bool) {
         if self.begin(ctx, dma) {
-            self.enter_data_phase(State::WriteReady, true);
+            // ATA asserts no interrupt for a write's first block: the host polls DRQ in PIO, and a DMA write
+            // interrupts only when done.
+            self.enter_data_phase(State::WriteReady, false);
         }
     }
 
@@ -619,6 +621,37 @@ mod tests {
         assert_eq!(words, 256);
         assert_eq!(e.r32(&mut ctx, 0x400) & DMA_DONE, DMA_DONE);
         assert!(e.drive.irq);
+    }
+
+    #[test]
+    fn dma_write_of_several_sectors_interrupts_only_when_done() {
+        // 3.1.1's driver takes any interrupt during a WRITE DMA as its end and stops the engine, so an interrupt
+        // at the start left a five-sector write half done and the drive stuck with DRQ set.
+        let mut ctx = Ctx::new(80);
+        let mut e = Eide::new(vec![0; 8 * 512]);
+        e.w32(&mut ctx, 0x1e4, 0x03);
+        e.w32(&mut ctx, 0x1e8, 0x22);
+        e.w32(&mut ctx, 0x1fc, 0xef);
+        e.r32(&mut ctx, 0x1fc);
+        e.w32(&mut ctx, 0x1e8, 5);
+        e.w32(&mut ctx, 0x1ec, 1);
+        e.w32(&mut ctx, 0x1f8, 0x40);
+        e.w32(&mut ctx, 0x408, 5 * 512 - 4);
+        e.w32(&mut ctx, 0x40c, 0x1000_0000);
+        e.w32(&mut ctx, 0x400, 0x50001);
+        e.w32(&mut ctx, 0x1fc, 0xca);
+        let mut words = 0;
+        for _ in 0..20_000 {
+            e.drive.tick();
+            if let Some(DmaWord::FromMemory(_)) = e.next_dma() {
+                assert!(!e.drive.irq, "interrupt after {words} words");
+                e.drive.data_write16(&mut ctx, 0x5a5a);
+                words += 1;
+            }
+        }
+        assert_eq!(words, 5 * 256);
+        assert!(e.drive.irq);
+        assert_eq!(e.r32(&mut ctx, 0x3f8) & 0x88, 0);
     }
 
     #[test]

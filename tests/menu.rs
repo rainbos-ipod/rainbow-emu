@@ -117,11 +117,12 @@ fn stock_firmware_browses_a_library_plays_a_track_and_writes_back_a_clean_volume
     // Four seconds pass after the press; at least three of them are audio.
     assert!(frames >= 3 * 44_100, "only {frames} frames played");
 
-    // Hashes of screens checked by eye against the saved PNGs, 2026-12-02.
+    // Hashes of screens checked by eye against the saved PNGs, 2026-12-02, and again 2026-12-06: once a write
+    // stopped raising an interrupt at its start, a few pixels in the line below the screen, row 128, changed.
     // Now Playing shows track 4 of 100, because each track lasts one second.
     assert_eq!(
         [main_menu, music, songs, now_playing],
-        [0x6f7f_3ea9_c8b8_582b, 0xd4dd_229f_9c18_c55b, 0xa9f3_3179_5755_b6d7, 0x004a_4458_3aa6_7f53],
+        [0xed21_dfbb_0b55_2a11, 0xe8dd_c998_a8cb_1e0f, 0x4884_c79e_9bd5_4001, 0xd3cd_b82a_52db_b5ae],
         "screens changed; compare target/tmp/menu with the descriptions in the README"
     );
     assert_eq!(p.sys.ctx.unimplemented_accesses().count(), 0);
