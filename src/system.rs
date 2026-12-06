@@ -139,6 +139,13 @@ impl System {
         Ok(sys)
     }
 
+    /// Plugs the player into a computer's USB port, or unplugs it: USB power
+    /// on GPIO and a host on the USB controller.
+    pub fn set_usb(&mut self, plugged: bool) {
+        self.board.set_usb_power(plugged);
+        self.board.usb.set_plugged(&mut self.ctx, plugged);
+    }
+
     pub fn pc(&self, core: Core) -> u32 {
         let c = match core {
             Core::Cpu => &self.cpu,
@@ -328,6 +335,9 @@ impl System {
             }
             if self.ctx.deadline(Event::Timer2) <= self.ctx.cycles {
                 self.board.timer2.fire(&mut self.ctx);
+            }
+            if self.ctx.deadline(Event::Usb) <= self.ctx.cycles {
+                self.board.usb_fire(&mut self.ctx);
             }
             if self.ctx.deadline(Event::WakeCpu) <= self.ctx.cycles {
                 self.ctx.cancel(Event::WakeCpu);

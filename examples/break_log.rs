@@ -9,6 +9,7 @@
 //! Steps: `wait:<ms>`, `press:<button>`, `hold:<button>:<ms>` (holds a button that long, then waits 900 ms),
 //! `turn:<clicks>`, `arm`, `disarm`, `poke:<addr>:<hex bytes>`, `load:<addr>:<file>` (writes a file's bytes at an
 //! address), `shot:<file.png>` (saves the screen now) and `peek:<addr>:<words>` (prints words of RAM) and
+//! `usb:plug` and `usb:unplug` (plug a computer into USB and unplug it), and
 //! `chain:<addr>:<max>` (follows a singly linked list whose head is the word at `addr` and whose next pointer is
 //! each node's first word, and prints its length, up to `max`).
 //! `--mem reg:offset:words` also prints `words` words read at the register's value plus `offset` at each hit.
@@ -266,6 +267,11 @@ fn main() {
                 println!("  chain @{addr:08x}: {n}{}", if node != 0 { "+" } else { "" });
             }
             "shot" => std::fs::write(arg, rainbow_emu::screenshot_png(&t.sys)).unwrap(),
+            "usb" => t.sys.set_usb(match arg {
+                "plug" => true,
+                "unplug" => false,
+                _ => panic!("usb:plug or usb:unplug"),
+            }),
             _ => panic!("unknown step {s}"),
         }
     }

@@ -21,6 +21,8 @@ pub enum Command {
     /// or through a reset.
     Button { button: Button, down: bool },
     HoldSwitch(bool),
+    /// Plug the player into a computer's USB port, or unplug it.
+    Usb(bool),
     /// Run until either core executes at this address, after its memory
     /// controller: 0xd31b4 and 0x100d31b4 are the same place.
     RunUntil(u32),
@@ -103,6 +105,14 @@ fn parse_line(src: &str) -> Result<Command, String> {
                 "on" => true,
                 "off" => false,
                 other => return Err(format!("`hold-switch` takes on or off, not `{other}`")),
+            })
+        }
+        "usb" => {
+            need(1)?;
+            Command::Usb(match args[0] {
+                "plug" => true,
+                "unplug" => false,
+                other => return Err(format!("`usb` takes plug or unplug, not `{other}`")),
             })
         }
         "run-until" => {
@@ -217,6 +227,8 @@ down menu
 up play
 record tone.wav
 record-stop
+usb plug
+usb unplug
 ";
         let s = parse(text).unwrap();
         let cmds: Vec<_> = s.iter().map(|l| (l.line, l.cmd.clone())).collect();
@@ -241,6 +253,8 @@ record-stop
                 (17, Command::Button { button: Button::Play, down: false }),
                 (18, Command::Record("tone.wav".into())),
                 (19, Command::RecordStop),
+                (20, Command::Usb(true)),
+                (21, Command::Usb(false)),
             ]
         );
     }

@@ -40,6 +40,9 @@ in about 2 s on an M-series Mac.
 for about a minute of virtual time switches to the full-screen "Charging" battery. On battery it stays on its
 menu.
 
+`--power usb` is USB power with no computer on the cable, as from a charger. To plug the player into a computer,
+use a script's `usb plug`, under [USB](#usb).
+
 `--disk-kind` sets what the drive reports in its IDENTIFY reply, so firmware that tells flash adapters from hard
 disks can be tested both ways. `hdd`, the default, reports the stock 4G's Toshiba MK2004GAL: model
 `TOSHIBA MK2004GAL`, firmware revision `JC102A`, and word 217, the rotation rate, as 0 (not reported, as 2004
@@ -50,6 +53,31 @@ set `Config::disk_kind`.
 ```sh
 rainbow-emu --firmware Firmware-4.3.1.1 --disk lib100-audio.img --disk-kind flash \
     --script scripts/library-songs.txt --out runs/songs-flash
+```
+
+## USB
+
+`usb plug` in a script, or `System::set_usb(true)`, plugs the player into a computer: GPIO D3 goes high, the
+battery charges (B0 low), and the PP5020's ARC USB controller at `0xc5000000` reports VBUS in OTGSC. Once the
+firmware runs the controller, the computer waits 100 ms, resets the bus and enumerates the device on endpoint 0 as
+macOS does, one step a millisecond: the device descriptor (64 bytes, then 18), SET_ADDRESS 1, the configuration
+(9 bytes, then 255) and SET_CONFIGURATION 1. Setup packets go into endpoint 0's queue head at
+ENDPOINTLISTADDR + 0x28, and each transfer the firmware primes completes through its transfer descriptors in RAM.
+Bulk endpoints stay primed with no traffic: no SCSI command ever arrives. `usb unplug` takes the cable out. Each
+step the computer takes is a `usb:` line in `run.log`, with the bytes each IN transfer sent.
+
+Stock 3.1.1 serves USB itself, as Apple's disk-mode device: it answers `05ac:1203`, a USB 2.0 mass-storage device
+(class 8, SCSI, bulk-only) with bulk endpoints 0x82 and 0x01, shows "Do not disconnect." with a no-entry sign,
+stops the music, and calls `0xbb7fc` in the interface task, which unmounts the data volume and retries every
+millisecond while any file on it is open. Past that wait, at `0xbb854`, the sign goes and the disk is the
+computer's. Unplugged, it goes back to the main menu. RainbOS's `core/test_usb.py` checks this path with every
+extension (ticket 0117).
+
+```text
+usb plug
+wait 5s
+screenshot do-not-disconnect.png
+usb unplug
 ```
 
 ## Input
@@ -94,6 +122,7 @@ A script has one command per line, and `#` starts a comment. Every command runs 
 | `down <button>`, `up <button>` | Presses or releases a button and leaves it so; `down` before any `wait` holds it from reset |
 | `turn <n>` | Turns the wheel `n` positions, one every 10 ms; negative is anticlockwise |
 | `hold-switch on\|off` | Sets the Hold switch |
+| `usb plug\|unplug` | Plugs the player into a computer's USB port, or unplugs it; see [USB](#usb) |
 | `run-until <addr>` | Runs until either core is about to execute at `<addr>` |
 | `screenshot <name>` | Saves the LCD as a PNG in the output directory |
 | `record <name>` | Starts recording what the I2S output plays, for a WAV in the output directory |
@@ -190,7 +219,7 @@ cargo run --release --example break_log -- --firmware Firmware-4.3.1.1 --disk e1
 
 Steps are `wait:<ms>`, `press:<button>`, `hold:<button>:<ms>`, `turn:<clicks>`, `arm`, `disarm`, `poke:<addr>:<hex bytes>`,
 `load:<addr>:<file>`, which writes a file such as a linked stub into memory, `shot:<file.png>`, which saves the
-screen at that point of the run, and `peek:<addr>:<words>`, which prints words of RAM. Ticket 0045 used `load` and
+screen at that point of the run, `usb:plug` and `usb:unplug`, and `peek:<addr>:<words>`, which prints words of RAM. Ticket 0045 used `load` and
 `poke` at step 0 to put a linked stub and its hooks in place before boot.
 `--mem reg:offset:words` also prints memory at a register at each hit; it reads RAM only, so addresses in the
 image alias print as dashes. `--set <pc>:<reg>:<offset>:<value>[:<reg>:<match>]` writes a word at a register
@@ -250,7 +279,8 @@ and that `fsck_msdos` finds a clean volume with more files than before: first bo
 | APB DMA | `0x6000a000` | Four channels, flow control on request lines, end-of-block interrupt on line 26. Double buffering is not modelled |
 | I2S output | `0x70002800` | A 16-slot FIFO that plays one frame per 1/44,100 s of virtual time and requests DMA. Frames are counted, and recorded for `--wav` and `record` |
 | FireWire | `0xc6000000` | Registers only |
-| AHB DMA, USB, PWM | | Registers that keep what is written. 3.1.1 only stops the AHB DMA channels |
+| USB controller | `0xc5000000` | VBUS, a bus reset and a computer's enumeration on endpoint 0; see [USB](#usb). USB interrupt on line 20 |
+| AHB DMA, PWM | | Registers that keep what is written. 3.1.1 only stops the AHB DMA channels |
 | Flash ROM | `0x00000000` | The two words RetailOS reads, as clicky's simulated mode answers them |
 
 Any other access is reported once as unimplemented and reads as 0.
