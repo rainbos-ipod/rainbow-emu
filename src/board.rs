@@ -18,6 +18,7 @@ use crate::devices::memcon::{alias_sdram, Kind, MemCon};
 use crate::devices::misc::{CacheCon, CpuIdReg, DevCon, Evp, Mailbox, PpCon, Serial};
 use crate::devices::opto::{Button, Opto};
 use crate::devices::timers::{CfgTimer, Rtc, UsecTimer};
+use crate::devices::usb::{Ram, Usb};
 use crate::devices::{Dev, RegFile, Zero};
 use crate::ctx::Event;
 
@@ -57,7 +58,7 @@ pub struct Board {
     pub i2s: I2s,
     tv: RegFile,
     pwm: RegFile,
-    usb: RegFile,
+    pub usb: Usb,
     unknown: Zero,
     pub trace: Option<Trace>,
     /// Watchpoints, by physical address. Instruction fetches never hit them.
@@ -179,7 +180,7 @@ impl Board {
             i2s: I2s::new(),
             tv: RegFile::new("tv-out?", 0x100),
             pwm: RegFile::new("pwm", 0x40),
-            usb: RegFile::new("usb", 0x200),
+            usb: Usb::new(),
             unknown: Zero("unknown"),
             trace: None,
             watches: Vec::new(),
@@ -197,6 +198,19 @@ impl Board {
         self.opto.turn(clicks);
     }
 
+    /// Puts USB power on the pins or takes it off: D3 high and the battery
+    /// charging (B0 low) while the cable is in.
+    pub fn set_usb_power(&mut self, on: bool) {
+        self.gpio[0].set_input(GPIO_USB_POWER, on);
+        self.gpio[0].set_input(GPIO_CHARGING, !on);
+    }
+
+    /// The USB host's next step, when its event comes due.
+    pub fn usb_fire(&mut self, ctx: &mut Ctx) {
+        let mut ram = DmaRam { sdram: &mut self.sdram, iram: &mut self.iram };
+        self.usb.fire(ctx, &mut ram);
+    }
+
     /// Hold reaches the firmware twice: on GPIO A5 and in the wheel's status.
     pub fn set_hold(&mut self, engaged: bool) {
         self.gpio[0].set_input(GPIO_HOLD, !engaged);
@@ -208,6 +222,7 @@ impl Board {
         let shared = (self.timer1.irq as u64)
             | (self.timer2.irq as u64) << 1
             | (self.apb_dma.irq as u64) << 26
+            | (self.usb.irq() as u64) << 20
             | (self.eide.drive.irq as u64) << 23
             | (self.gpio[0].irq() as u64) << 32
             | (self.gpio[1].irq() as u64) << 33
@@ -486,6 +501,34 @@ fn ram_write(mem: &mut [u8], o: usize, width: &Width, val: u32) {
         Width::W32 => {
             let o = o & !3;
             mem[o..o + 4].copy_from_slice(&val.to_le_bytes());
+        }
+    }
+}
+
+/// RAM as a bus master sees it: SDRAM at 0x10000000 and its uncached mirror at
+/// 0x90000000, and fast RAM. Other addresses read as 0 and ignore writes.
+struct DmaRam<'a> {
+    sdram: &'a mut [u8],
+    iram: &'a mut [u8],
+}
+
+impl DmaRam<'_> {
+    fn at(&mut self, addr: u32) -> Option<&mut u8> {
+        match addr >> 28 {
+            0x1 | 0x9 => self.sdram.get_mut((addr & 0x0fff_ffff) as usize % SDRAM_SIZE),
+            0x4 => self.iram.get_mut((addr - IRAM_BASE) as usize),
+            _ => None,
+        }
+    }
+}
+
+impl Ram for DmaRam<'_> {
+    fn read8(&mut self, addr: u32) -> u8 {
+        self.at(addr).map_or(0, |b| *b)
+    }
+    fn write8(&mut self, addr: u32, val: u8) {
+        if let Some(b) = self.at(addr) {
+            *b = val;
         }
     }
 }

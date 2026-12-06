@@ -29,9 +29,10 @@ pub enum Event {
     Timer2 = 1,
     WakeCpu = 2,
     WakeCop = 3,
+    Usb = 4,
 }
 
-pub const EVENT_COUNT: usize = 4;
+pub const EVENT_COUNT: usize = 5;
 pub const NEVER: u64 = u64::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

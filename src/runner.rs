@@ -88,7 +88,13 @@ impl<'a> Runner<'a> {
                 if self.sys.ctx.cycles >= cycles && until.is_none() {
                     return Ok(None);
                 }
-                if let Err(stop) = self.sys.step() {
+                let result = self.sys.step();
+                if !self.sys.board.usb.log.is_empty() {
+                    for line in std::mem::take(&mut self.sys.board.usb.log) {
+                        self.note(&format!("usb: {line}"));
+                    }
+                }
+                if let Err(stop) = result {
                     break stop;
                 }
             };
@@ -183,6 +189,10 @@ impl<'a> Runner<'a> {
             Command::HoldSwitch(on) => {
                 self.note(&format!("hold-switch {}", if *on { "on" } else { "off" }));
                 self.sys.board.set_hold(*on);
+            }
+            Command::Usb(plugged) => {
+                self.note(&format!("usb {}", if *plugged { "plug" } else { "unplug" }));
+                self.sys.set_usb(*plugged);
             }
             Command::RunUntil(addr) => {
                 self.sys.add_breakpoint(*addr);
