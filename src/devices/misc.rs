@@ -98,8 +98,12 @@ impl Dev for Evp {
     }
 }
 
-/// Inter-processor mailbox. Writing the set or clear register interrupts the
-/// other core; reading status acknowledges the reader's interrupt.
+/// Inter-processor mailbox. Writing the set register interrupts the other
+/// core, and writing a queue's first word interrupts its owner; reading status
+/// or that word acknowledges the reader's interrupt. Clearing bits interrupts
+/// no one: 3.1.1's COP clears the bit the CPU set to wake it, and the CPU's
+/// handler (0x114abc) posts the event in CPU_QUEUE each time it is interrupted,
+/// so an interrupt there posts the COP's last event again.
 #[derive(Default)]
 pub struct Mailbox {
     shared: u32,
@@ -158,10 +162,7 @@ impl Dev for Mailbox {
                 self.shared |= val;
                 *self.irq_of(other) = true;
             }
-            0x08 => {
-                self.shared &= !val;
-                *self.irq_of(other) = true;
-            }
+            0x08 => self.shared &= !val,
             0x10..=0x1f => {
                 let i = ((off & 0xf) / 4) as usize;
                 self.cpu_queue[i] = val;
@@ -358,5 +359,32 @@ impl Dev for Serial {
             0x3c => self.asr = val,
             _ => ctx.unimplemented("serial", off, Access::Write),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clearing_a_mailbox_bit_does_not_interrupt_the_other_core_again() {
+        // 3.1.1's CPU handler (0x114abc) reads CPU_QUEUE and posts the event in it whenever the mailbox interrupts
+        // it. The COP clears the bit the CPU set to wake it; if that interrupted the CPU, the CPU posted the COP's
+        // last event again: a second "stop" that stopped the next track as it started.
+        let mut ctx = Ctx::new(80);
+        let mut m = Mailbox::default();
+        ctx.core = Core::Cop;
+        m.w32(&mut ctx, 0x10, 0xa650_0000);
+        ctx.core = Core::Cpu;
+        assert!(m.cpu_irq);
+        assert_eq!(m.r32(&mut ctx, 0x10) >> 20 & 0xff, 0x65);
+        assert!(!m.cpu_irq);
+        m.w32(&mut ctx, 0x04, 1);
+        assert!(m.cop_irq);
+        ctx.core = Core::Cop;
+        assert_eq!(m.r32(&mut ctx, 0x00), 1);
+        m.w32(&mut ctx, 0x08, 1);
+        assert!(!m.cpu_irq);
+        assert_eq!(m.r32(&mut ctx, 0x00), 0);
     }
 }
