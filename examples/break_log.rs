@@ -14,12 +14,13 @@
 //! `--mem reg:offset:words` also prints `words` words read at the register's value plus `offset` at each hit.
 //! `--set <pc>:<reg>:<offset>:<value>[:<reg>:<match>]` writes a 32-bit value at the register's value plus `offset`
 //! each time `<pc>` hits, optionally only while a second register equals `<match>`.
+//! `--watch <addr>` logs each write to the word at a physical address, once armed, with the core, PC and LR.
 
 use armv4t_emu::{reg, Cpu};
 use rainbow_emu::ctx::Core;
 use rainbow_emu::devices::opto::Button;
 use rainbow_emu::system::{Config, Stop, System};
-use rainbow_emu::board::Width;
+use rainbow_emu::board::{WatchKind, Width};
 
 fn num(s: &str) -> u64 {
     match s.strip_prefix("0x") {
@@ -43,6 +44,7 @@ fn button(s: &str) -> Button {
 struct Tracer {
     sys: System,
     breaks: Vec<u32>,
+    watches: Vec<u32>,
     armed: bool,
     mem: Vec<(u8, u32, u32)>,
     hits: u64,
@@ -118,6 +120,22 @@ impl Tracer {
                         self.disarm();
                     }
                 }
+                Err(Stop::Watchpoint { core, addr, .. }) => {
+                    let cpu: &Cpu = if core == Core::Cpu { &self.sys.cpu } else { &self.sys.cop };
+                    let m = cpu.mode();
+                    let word = self.sys.board.peek(addr & !3, Width::W32).unwrap_or(0);
+                    println!(
+                        "write {core:?} pc={:08x} lr={:08x} @{addr:08x} word={word:08x} step={}",
+                        self.sys.pc(core),
+                        cpu.reg_get(m, reg::LR),
+                        self.sys.steps
+                    );
+                    self.hits += 1;
+                    if self.hits >= self.max {
+                        println!("hit limit");
+                        self.disarm();
+                    }
+                }
                 Err(s) => panic!("stopped: {}", s.describe()),
             }
         }
@@ -128,6 +146,9 @@ impl Tracer {
             for &b in &self.breaks {
                 self.sys.add_breakpoint(b);
             }
+            for &w in &self.watches {
+                self.sys.add_watchpoint(w, 4, WatchKind::Write);
+            }
             self.armed = true;
         }
     }
@@ -137,6 +158,9 @@ impl Tracer {
             for &b in &self.breaks {
                 self.sys.remove_breakpoint(b);
             }
+            for &w in &self.watches {
+                self.sys.remove_watchpoint(w, 4, WatchKind::Write);
+            }
             self.armed = false;
         }
     }
@@ -145,7 +169,7 @@ impl Tracer {
 fn main() {
     let (mut firmware, mut disk, mut shot) = (None, None, None);
     let (mut breaks, mut steps, mut mem, mut max) = (Vec::new(), Vec::new(), Vec::new(), 500u64);
-    let mut sets = Vec::new();
+    let (mut sets, mut watches) = (Vec::new(), Vec::new());
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         let mut val = || it.next().expect("option needs a value");
@@ -153,6 +177,7 @@ fn main() {
             "--firmware" => firmware = Some(val()),
             "--disk" => disk = Some(val()),
             "--break" => breaks.push(num(&val()) as u32),
+            "--watch" => watches.push(num(&val()) as u32),
             "--do" => steps.push(val()),
             "--max" => max = num(&val()),
             "--shot" => shot = Some(val()),
@@ -177,7 +202,7 @@ fn main() {
     let cfg = Config { board_rev: 0x0005_0013, ..Config::default() };
     let mut sys = System::new(&cfg, &firmware, disk).unwrap();
     sys.ctx.quiet = true;
-    let mut t = Tracer { sys, breaks, armed: false, mem, hits: 0, max, sets };
+    let mut t = Tracer { sys, breaks, watches, armed: false, mem, hits: 0, max, sets };
 
     for s in &steps {
         let (cmd, arg) = s.split_once(':').unwrap_or((s, ""));

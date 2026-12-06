@@ -118,11 +118,12 @@ fn stock_firmware_browses_a_library_plays_a_track_and_writes_back_a_clean_volume
     assert!(frames >= 3 * 44_100, "only {frames} frames played");
 
     // Hashes of screens checked by eye against the saved PNGs, 2026-12-02, and again 2026-12-06: once a write
-    // stopped raising an interrupt at its start, a few pixels in the line below the screen, row 128, changed.
+    // stopped raising an interrupt at its start, a few pixels in the line below the screen, row 128, changed. They
+    // changed there again on Now Playing, two pixels, once a mailbox clear stopped interrupting the other core.
     // Now Playing shows track 4 of 100, because each track lasts one second.
     assert_eq!(
         [main_menu, music, songs, now_playing],
-        [0xed21_dfbb_0b55_2a11, 0xe8dd_c998_a8cb_1e0f, 0x4884_c79e_9bd5_4001, 0xd3cd_b82a_52db_b5ae],
+        [0xed21_dfbb_0b55_2a11, 0xe8dd_c998_a8cb_1e0f, 0x4884_c79e_9bd5_4001, 0x8ca2_09c6_b90d_1cef],
         "screens changed; compare target/tmp/menu with the descriptions in the README"
     );
     assert_eq!(p.sys.ctx.unimplemented_accesses().count(), 0);

@@ -194,8 +194,9 @@ screen at that point of the run, and `peek:<addr>:<words>`, which prints words o
 `poke` at step 0 to put a linked stub and its hooks in place before boot.
 `--mem reg:offset:words` also prints memory at a register at each hit; it reads RAM only, so addresses in the
 image alias print as dashes. `--set <pc>:<reg>:<offset>:<value>[:<reg>:<match>]` writes a word at a register
-plus an offset when `<pc>` hits, optionally only while another register holds a value. `--shot` saves the screen
-at the end.
+plus an offset when `<pc>` hits, optionally only while another register holds a value. `--watch <addr>` logs each
+write to the word at a physical address once armed, with the core, PC, LR and the word written; ticket 0087 used it
+to find who reset the audio counters. `--shot` saves the screen at the end.
 
 ## Tests
 
@@ -236,7 +237,7 @@ and that `fsck_msdos` finds a clean volume with more files than before: first bo
 | SDRAM | `0x10000000`, 32 MiB | Repeats every 32 MiB, cached and uncached (`0x9xxxxxxx`) |
 | Fast RAM | `0x40000000`, 96 KiB | |
 | Memory controller | `0xf000f000` | Per core: the eight remapping windows and cache registers. Cache contents are not modelled |
-| CPU ID, mailbox, processor control | `0x60000000`, `0x60001000`, `0x60007000` | Sleep, timed waits and wake on interrupt |
+| CPU ID, mailbox, processor control | `0x60000000`, `0x60001000`, `0x60007000` | Sleep, timed waits and wake on interrupt. A mailbox set or a queue write interrupts; a clear does not |
 | Interrupt controller | `0x60004000` | Both banks, IRQ and FIQ, per core |
 | Timers, microsecond counter, RTC | `0x60005000` | |
 | Device and cache controllers, exception vectors | `0x60006000`, `0x6000c000`, `0x6000f000` | |
