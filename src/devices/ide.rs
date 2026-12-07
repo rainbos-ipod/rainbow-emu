@@ -315,6 +315,7 @@ impl Drive {
         self.idx = 0;
         self.state = State::ReadReady;
         self.remaining = 1;
+        self.dma = false;
         self.status = (self.status & !status::BSY) | status::DRQ;
         self.assert_irq();
     }
@@ -383,7 +384,13 @@ impl Drive {
         if self.idx == 512 {
             self.remaining -= 1;
             if self.remaining == 0 {
-                self.finish();
+                // A DMA read interrupts when done; a PIO read already interrupted when its last block was ready.
+                if self.dma {
+                    self.finish();
+                } else {
+                    self.state = State::Idle;
+                    self.status = (self.status & !(status::BSY | status::DRQ)) | status::DSC | status::DRDY;
+                }
             } else {
                 self.load_sector();
                 self.go_busy(Phase::Read);
@@ -651,6 +658,38 @@ mod tests {
         }
         assert_eq!(words, 5 * 256);
         assert!(e.drive.irq);
+        assert_eq!(e.r32(&mut ctx, 0x3f8) & 0x88, 0);
+    }
+
+    #[test]
+    fn pio_read_interrupts_once_per_sector_and_not_after_the_last() {
+        // ATA's PIO data-in protocol interrupts when each block is ready and not after the last one is read.
+        // 3.1.1 counts IDE interrupts, so an extra one ended its next READ DMA before the data came (ticket 0106).
+        let mut ctx = Ctx::new(80);
+        let mut e = Eide::new(vec![0; 8 * 512]);
+        // READ SECTORS, three sectors from LBA 1.
+        e.w32(&mut ctx, 0x1e8, 3);
+        e.w32(&mut ctx, 0x1ec, 1);
+        e.w32(&mut ctx, 0x1f8, 0x40);
+        e.w32(&mut ctx, 0x1fc, 0x20);
+        let mut interrupts = 0;
+        for _ in 0..3 {
+            for _ in 0..10_000 {
+                e.drive.tick();
+            }
+            if e.drive.irq {
+                interrupts += 1;
+            }
+            assert_eq!(e.r32(&mut ctx, 0x1fc) & 0x88, 0x08);
+            for _ in 0..256 {
+                e.r32(&mut ctx, 0x1e0);
+            }
+        }
+        for _ in 0..10_000 {
+            e.drive.tick();
+        }
+        assert_eq!(interrupts, 3);
+        assert!(!e.drive.irq);
         assert_eq!(e.r32(&mut ctx, 0x3f8) & 0x88, 0);
     }
 

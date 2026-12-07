@@ -259,6 +259,12 @@ the press. It then writes the disk back to a copy of the image, checks that the 
 and that `fsck_msdos` finds a clean volume with more files than before: first boot adds `SysInfo`, `Contacts`,
 `Calendars` and `Notes`. Each screen is saved under `target/tmp/menu`. It takes about 8 s.
 
+`tools/first_song_decoder.py` boots stock 3.1.1 at boot waits from 10 to 20 s on a disk made with
+`testlib --tracks 100 --audio --covers --late-album`, plays Rainbow Test's first song, presses Next six times, and
+fails if the first song's decoder (`0x156b48`) never opens or a Next takes more than 0.5 s to change the song. Before
+the drive stopped interrupting after a PIO read's last block, boot waits of 14 to 15 and 17.5 to 18.5 s stalled
+(ticket 0106). It takes about 3 minutes with `-j 2`.
+
 ## What is modelled
 
 | Block | Address | Notes |
@@ -275,7 +281,7 @@ and that `fsck_msdos` finds a clean volume with more files than before: first bo
 | Mono LCD bridge and HD66753 | `0x70003000` | |
 | I2C with PCF50605 and WM8975 | `0x7000c000` | PCF50605 clock starts at 2026-01-01 00:00 UTC |
 | Click wheel controller | `0x7000c100` | Five buttons, 96 wheel positions, Hold. Always touched, as in clicky |
-| IDE controller and drive | `0xc3000000` | PIO and the controller's DMA engine; as ATA has it, no interrupt before a write's first block and none in a DMA write until it ends; written sectors are tracked for write-back |
+| IDE controller and drive | `0xc3000000` | PIO and the controller's DMA engine; as ATA has it, no interrupt before a write's first block, none in a DMA write until it ends, and none after a PIO read's last block; written sectors are tracked for write-back |
 | APB DMA | `0x6000a000` | Four channels, flow control on request lines, end-of-block interrupt on line 26. Double buffering is not modelled |
 | I2S output | `0x70002800` | A 16-slot FIFO that plays one frame per 1/44,100 s of virtual time and requests DMA. Frames are counted, and recorded for `--wav` and `record` |
 | FireWire | `0xc6000000` | Registers only |
