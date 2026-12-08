@@ -1,6 +1,6 @@
 # Boots stock 3.1.1 from a tone library, opens Music > Songs, plays the first
 # song and records three seconds of what the I2S output plays. Run with an
-# image from rainbos-4g's testlib made with `--tracks 100 --tone 441`:
+# testlib image made with `--tracks 100 --tone 441`:
 #   rainbow-emu --firmware Firmware-4.3.1.1 --disk tone441.img --board 0x50013 \
 #       --script scripts/tone.txt --out runs/tone
 
