@@ -1,5 +1,5 @@
-//! Counts how often instructions at chosen addresses execute, on either core. A stopgap until the probes in ticket
-//! 0041; ticket 0042 uses it to count the track records the 3.1.1 importer accepts.
+//! Counts how often instructions at chosen addresses execute, on either core. A script's `probe-at` logs each hit
+//! instead, which suits a few; this suits millions, such as the track records the 3.1.1 importer accepts.
 //!
 //! The firmware runs from the alias at address 0, so give image offsets (`0xb6930`), not `0x100b6930`.
 //!
