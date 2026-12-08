@@ -1,10 +1,12 @@
 //! Drives stock 3.1.1 through the click wheel from a generated library: to the
 //! main menu, down Music to Songs, and into a playing track. Then writes the
 //! disk back and checks the volume. Apple's firmware is not in this
-//! repository, so the test runs only with RAINBOW_FIRMWARE set to
-//! Firmware-4.3.1.1 and RAINBOW_LIBRARY set to an image from rainbos-4g's
-//! testlib made with `--tracks 100 --audio`. The volume check needs macOS's
-//! fsck_msdos. Each screen is saved under target/tmp/menu.
+//! repository, so the test runs only with RAINBOW_FIRMWARE set to your own
+//! copy of Firmware-4.3.1.1 and RAINBOW_LIBRARY set to a testlib image made
+//! with `--tracks 100 --audio`. The volume check needs macOS's fsck_msdos;
+//! without it the test skips. Each screen is saved under target/tmp/menu.
+
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -74,10 +76,11 @@ fn fsck_file_count(image: &Path) -> usize {
 
 #[test]
 fn stock_firmware_browses_a_library_plays_a_track_and_writes_back_a_clean_volume() {
-    let (Ok(fw), Ok(lib)) = (std::env::var("RAINBOW_FIRMWARE"), std::env::var("RAINBOW_LIBRARY")) else {
-        eprintln!("skipped: set RAINBOW_FIRMWARE and RAINBOW_LIBRARY to run");
+    let Some([fw, lib]) = common::inputs([common::FIRMWARE, common::LIBRARY]) else { return };
+    if Command::new("fsck_msdos").arg("-h").output().is_err() {
+        eprintln!("skipped: needs fsck_msdos, which macOS has, to check the volume");
         return;
-    };
+    }
     let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let shots = tmp.join("menu");
     std::fs::create_dir_all(&shots).unwrap();

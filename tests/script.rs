@@ -1,6 +1,8 @@
 //! Runs scripts/library-songs.txt twice and compares the output directories
-//! byte for byte. Set RAINBOW_FIRMWARE to Firmware-4.3.1.1 and RAINBOW_LIBRARY
-//! to a 100-track image from rainbos-4g's testlib made with `--audio`.
+//! byte for byte. Set RAINBOW_FIRMWARE to your own copy of Firmware-4.3.1.1
+//! and RAINBOW_LIBRARY to a 100-track testlib image made with `--audio`.
+
+mod common;
 
 use std::path::{Path, PathBuf};
 
@@ -40,10 +42,7 @@ fn heap_values(log: &str) -> Vec<u32> {
 
 #[test]
 fn a_script_browses_to_songs_records_heap_and_repeats_byte_for_byte() {
-    let (Ok(fw), Ok(lib)) = (std::env::var("RAINBOW_FIRMWARE"), std::env::var("RAINBOW_LIBRARY")) else {
-        eprintln!("skipped: set RAINBOW_FIRMWARE and RAINBOW_LIBRARY to run");
-        return;
-    };
+    let Some([fw, lib]) = common::inputs([common::FIRMWARE, common::LIBRARY]) else { return };
     let fw = std::fs::read(fw).unwrap();
     let disk = std::fs::read(lib).unwrap();
     let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));

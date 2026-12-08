@@ -1,6 +1,8 @@
 //! Boots stock firmware to its first screen. Apple's firmware is not part of
-//! this repository: set RAINBOW_FIRMWARE to a firmware partition image such as
-//! Firmware-4.3.1.1 to run this test.
+//! this repository: set RAINBOW_FIRMWARE to your own copy of a firmware
+//! partition image such as Firmware-4.3.1.1 to run this test.
+
+mod common;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -34,10 +36,7 @@ fn boot(fw: &[u8]) -> (Stop, Vec<u8>, Vec<u8>, usize) {
 
 #[test]
 fn stock_firmware_draws_its_first_screen_the_same_way_twice() {
-    let Ok(path) = std::env::var("RAINBOW_FIRMWARE") else {
-        eprintln!("skipped: set RAINBOW_FIRMWARE to run");
-        return;
-    };
+    let Some([path]) = common::inputs([common::FIRMWARE]) else { return };
     let fw = std::fs::read(path).unwrap();
     let (stop, trace, screen, unimplemented) = boot(&fw);
     assert_eq!(stop, Stop::ScreenDrawn);

@@ -44,7 +44,7 @@ pub enum DiskKind {
     /// The stock 4G's Toshiba MK2004GAL, which leaves the rotation rate unreported.
     #[default]
     Hdd,
-    /// An iFlash SD adapter, as in the development player: non-rotating.
+    /// An iFlash SD adapter, as in a player moved to flash storage: non-rotating.
     Flash,
 }
 
@@ -664,7 +664,7 @@ mod tests {
     #[test]
     fn pio_read_interrupts_once_per_sector_and_not_after_the_last() {
         // ATA's PIO data-in protocol interrupts when each block is ready and not after the last one is read.
-        // 3.1.1 counts IDE interrupts, so an extra one ended its next READ DMA before the data came (ticket 0106).
+        // 3.1.1 counts IDE interrupts, so an extra one ended its next READ DMA before the data came.
         let mut ctx = Ctx::new(80);
         let mut e = Eide::new(vec![0; 8 * 512]);
         // READ SECTORS, three sectors from LBA 1.

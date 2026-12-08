@@ -1,0 +1,35 @@
+//! What the tests that run Apple's firmware need from the environment. rainbow-emu
+//! never bundles Apple's firmware or a disk image, so each such test reads the
+//! paths from variables and, without them, skips and names the ones missing.
+
+#![allow(dead_code)]
+
+pub struct Input {
+    pub var: &'static str,
+    pub what: &'static str,
+}
+
+pub const FIRMWARE: Input = Input {
+    var: "RAINBOW_FIRMWARE",
+    what: "your own copy of Apple's firmware partition image, Firmware-4.3.1.1 from iPod_4.3.1.1.ipsw",
+};
+
+pub const LIBRARY: Input =
+    Input { var: "RAINBOW_LIBRARY", what: "a disk image made with `testlib --tracks 100 --audio`" };
+
+pub const TONE_LIBRARY: Input =
+    Input { var: "RAINBOW_TONE_LIBRARY", what: "a disk image made with `testlib --tracks 100 --tone 441`" };
+
+/// The value of each input's variable, or `None` after printing which are missing.
+pub fn inputs<const N: usize>(needed: [Input; N]) -> Option<[String; N]> {
+    let values = needed.each_ref().map(|i| std::env::var(i.var).ok());
+    if values.iter().all(Option::is_some) {
+        return Some(values.map(Option::unwrap));
+    }
+    for (i, v) in needed.iter().zip(&values) {
+        if v.is_none() {
+            eprintln!("skipped: set {} to {}", i.var, i.what);
+        }
+    }
+    None
+}

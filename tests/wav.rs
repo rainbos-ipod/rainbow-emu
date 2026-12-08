@@ -1,8 +1,10 @@
 //! Runs scripts/tone.txt twice through the command line with `--wav`, and
 //! checks the recordings: the same bytes both times, and the 441 Hz tone the
-//! library holds at the level it holds it. Set RAINBOW_FIRMWARE to
-//! Firmware-4.3.1.1 and RAINBOW_TONE_LIBRARY to an image from rainbos-4g's
-//! testlib made with `--tracks 100 --tone 441`.
+//! library holds at the level it holds it. Set RAINBOW_FIRMWARE to your own
+//! copy of Firmware-4.3.1.1 and RAINBOW_TONE_LIBRARY to a testlib image made
+//! with `--tracks 100 --tone 441`.
+
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -39,10 +41,7 @@ fn samples(wav: &[u8]) -> Vec<(i16, i16)> {
 
 #[test]
 fn a_played_tone_is_recorded_at_its_frequency_and_level_the_same_every_run() {
-    let (Ok(fw), Ok(lib)) = (std::env::var("RAINBOW_FIRMWARE"), std::env::var("RAINBOW_TONE_LIBRARY")) else {
-        eprintln!("skipped: set RAINBOW_FIRMWARE and RAINBOW_TONE_LIBRARY to run");
-        return;
-    };
+    let Some([fw, lib]) = common::inputs([common::FIRMWARE, common::TONE_LIBRARY]) else { return };
     let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let (a, b) = (tmp.join("wav-a"), tmp.join("wav-b"));
     run(&fw, &lib, &a);
