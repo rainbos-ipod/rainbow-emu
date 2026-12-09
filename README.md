@@ -296,38 +296,13 @@ The boot ROM and Apple's flash loader are not emulated. `src/hle.rs` does what t
 record at `0x40017f18`, the tag `'IsyS'` then the pointer, and reboots without the tag; clicky as published
 writes only the pointer, so it does not boot 3.1.1.
 
-## Checking against clicky
-
-`tools/clicky-reference.patch`, against clicky `c2bb076`, makes a local clicky build usable as a reference: it
-writes the `'IsyS'` tag, and adds `CLICKY_TRACE=<file>` (every device access, in `--trace`'s format),
-`CLICKY_STOP=<steps>` (stop and write the LCD to `<file>.lcd.pgm`) and `CLICKY_PCS=<hex,...>` (log registers at
-those addresses). `tools/compare_traces.py` compares two traces up to the finished Language menu, masking time
-values and collapsing polling loops.
-
-```sh
-git -C clicky apply /path/to/rainbow-emu/tools/clicky-reference.patch
-cargo build --release -p clicky-desktop --no-default-features
-dd if=/dev/zero of=blank.img bs=1m count=64
-CLICKY_TRACE=ref.trace CLICKY_STOP=90000000 clicky/target/release/clicky-desktop \
-    --model ipod4g --hle Firmware-4.3.1.1 --hdd mem:file=blank.img
-rainbow-emu --firmware Firmware-4.3.1.1 --power firewire --steps 90000000 --trace ours.trace --quiet
-tools/compare_traces.py ours.trace ref.trace --lcd-accesses 16936
-```
-
-Checked on 2026-12-02: up to the first screen, within each core, every access in one trace occurs in the other,
-and every register sees the same sequence of values, except where clicky follows the host's clock. Its timers,
-RTC and PCF50605 clock run on host time and its PLL counter is random, so interrupts land at other instructions,
-polling loops go round a different number of times, the I2C transactions run in another order and the battery
-icon's charging animation shows another frame. The drive's IDENTIFY words differ too. Boards `0x00050013` and
-`0x00050014` give identical traces up to the first screen.
-
 ## References
 
 rainbow-emu's code is its own. These were read for how the hardware behaves:
 
 - [clicky](https://github.com/daniel5151/clicky), Daniel Prilik's iPod emulator, the reference for the PP5020 and
-  its devices. It has no licence file, so its code was read, not copied. `tools/clicky-reference.patch` is a
-  change to clicky for comparing the two.
+  its devices. Its code was read, not copied. An early comparison of device-access traces found the two agree up
+  to the first screen, apart from clicky's timers following the host's clock.
 - [Rockbox](https://www.rockbox.org/) (GPL-2.0-or-later), as a hardware reference: the power pins in
   `power-ipod.c`, the wheel's positions in `button-clickwheel.c`, the I2S FIFO's sample layout in the PP502x audio
   driver, and the hardware revisions on its
