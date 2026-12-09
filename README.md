@@ -14,9 +14,9 @@ Apple's firmware is not part of rainbow-emu and never will be. You supply your o
 
 ## Where it fits
 
-rainbow-emu is one of RainbOS's four repositories, each GPL-3.0: [rainbos-4g](../rainbos-4g), the firmware, whose
-tests boot in rainbow-emu, with the research notes, specs and developer docs; [rainbos-extensions](../rainbos-extensions),
-the extensions and their catalog; and [rainbow-ipod-installer](../rainbow-ipod-installer), the Mac app that installs
+rainbow-emu is one of RainbOS's four repositories, each GPL-3.0: [rainbos-4g](https://github.com/rainbos-ipod/rainbos-4g), the firmware, whose
+tests boot in rainbow-emu, with the research notes, specs and developer docs; [rainbos-extensions](https://github.com/rainbos-ipod/rainbos-extensions),
+the extensions and their catalog; and [rainbow-ipod-installer](https://github.com/rainbos-ipod/rainbow-ipod-installer), the Mac app that installs
 RainbOS on an iPod. rainbow-emu stands alone and needs none of them.
 
 RainbOS does for the 4G mono, on Apple's RetailOS 3.1.1, what [RepriseOS](https://github.com/RepriseOS) does for the
@@ -73,7 +73,7 @@ Without `--disk` the drive is a blank 64 MiB image held in memory (`--blank-disk
 loads a raw disk image, also held in memory: the firmware's writes stay there. `--write-back` writes the sectors
 the firmware wrote into the `--disk` file when the run ends, and `--save-disk <file>` writes the whole disk to a
 new file instead. A 3.1.1 disk with music on it needs an iTunes database; the RainbOS firmware repository's
-[`tools/testlib`](../rainbos-4g/tools/testlib/) generates disk images with a synthetic library of any size.
+[`tools/testlib`](https://github.com/rainbos-ipod/rainbos-4g/tree/main/tools/testlib) generates disk images with a synthetic library of any size.
 
 | Option | What it sets |
 |---|---|
