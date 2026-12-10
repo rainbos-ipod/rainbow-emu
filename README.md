@@ -1,23 +1,28 @@
 # rainbow-emu
 
-A deterministic emulator for the iPod 4th generation with a monochrome screen (PP5020, board revisions
-`0x00050013` and `0x00050014`). It boots Apple's stock firmware, RetailOS 3.1.1 from `iPod_4.3.1.1.ipsw`, from
-its firmware file and gives the same run, instruction for instruction, every time. It was written to develop
-RainbOS, patched firmware for this iPod, and it is useful for anyone studying or changing 4G firmware.
+An emulator for the iPod 4th generation with a black-and-white screen (PP5020, board revisions `0x00050013` and
+`0x00050014`). It boots Apple's own firmware, RetailOS 3.1.1, and gives the same run, instruction for instruction,
+every time. Use it to develop or study 4G firmware without an iPod: drive the click wheel from a script, take
+screenshots, record the audio, read memory, plug in a USB cable, or debug with GDB.
 
-It has a headless command line with scripted input, screenshots, WAV recording of the audio output, memory
-probes, a computer on the USB cable, a GDB server and a device-access trace, and a Rust library for tests that
-drive the player directly.
+rainbow-emu ships no Apple firmware. You download Apple's file yourself, as below.
 
-Apple's firmware is not part of rainbow-emu and never will be. You supply your own copy; see
-[Supplying the firmware](#supplying-the-firmware).
+## Quick start
 
-## Where it fits
+You need a stable Rust toolchain.
 
-rainbow-emu is one of RainbOS's four repositories: [rainbos-4g](https://github.com/rainbos-ipod/rainbos-4g), the firmware, whose
-tests boot in rainbow-emu, with the research notes, specs and developer docs; [rainbos-extensions](https://github.com/rainbos-ipod/rainbos-extensions),
-the extensions and their catalog; and [rainbos-ipod-installer](https://github.com/rainbos-ipod/rainbos-ipod-installer), the Mac app that installs
-RainbOS on an iPod. rainbow-emu stands alone and needs none of them.
+```sh
+cargo build --release
+curl -O https://secure-appldnld.apple.com/iPod/SBML/osx/bundles/061-2691.20060912.ipDcw/iPod_4.3.1.1.ipsw
+unzip iPod_4.3.1.1.ipsw Firmware-4.3.1.1
+target/release/rainbow-emu --firmware Firmware-4.3.1.1 --until-screen --screenshot screen.png
+```
+
+`screen.png` shows the first-boot Language menu, about 2 seconds later on an M-series Mac. [Scripts](#scripts)
+press buttons and turn the wheel; [Running](#running) covers disks with music on them.
+
+rainbow-emu was written for [RainbOS](https://github.com/rainbos-ipod/rainbos-4g), whose tests boot in it, but it
+needs nothing from RainbOS.
 
 ## What it emulates
 
