@@ -14,13 +14,10 @@ Apple's firmware is not part of rainbow-emu and never will be. You supply your o
 
 ## Where it fits
 
-rainbow-emu is one of RainbOS's four repositories, each GPL-3.0: [rainbos-4g](https://github.com/rainbos-ipod/rainbos-4g), the firmware, whose
+rainbow-emu is one of RainbOS's four repositories: [rainbos-4g](https://github.com/rainbos-ipod/rainbos-4g), the firmware, whose
 tests boot in rainbow-emu, with the research notes, specs and developer docs; [rainbos-extensions](https://github.com/rainbos-ipod/rainbos-extensions),
 the extensions and their catalog; and [rainbos-ipod-installer](https://github.com/rainbos-ipod/rainbos-ipod-installer), the Mac app that installs
 RainbOS on an iPod. rainbow-emu stands alone and needs none of them.
-
-RainbOS does for the 4G mono, on Apple's RetailOS 3.1.1, what [RepriseOS](https://github.com/RepriseOS) does for the
-iPod Classic (6G, 6.5G and 7G): it patches Apple's stock firmware and adds features as extensions.
 
 ## What it emulates
 
@@ -308,12 +305,12 @@ writes only the pointer, so it does not boot 3.1.1.
 
 ## References
 
-rainbow-emu's code is its own. These were read for how the hardware behaves:
+These were the references for how the hardware behaves:
 
 - [clicky](https://github.com/daniel5151/clicky), Daniel Prilik's iPod emulator, the reference for the PP5020 and
-  its devices. Its code was read, not copied. An early comparison of device-access traces found the two agree up
+  its devices. An early comparison of device-access traces found the two agree up
   to the first screen, apart from clicky's timers following the host's clock.
-- [Rockbox](https://www.rockbox.org/) (GPL-2.0-or-later), as a hardware reference: the power pins in
+- [Rockbox](https://www.rockbox.org/), as a hardware reference: the power pins in
   `power-ipod.c`, the wheel's positions in `button-clickwheel.c`, the I2S FIFO's sample layout in the PP502x audio
   driver, and the hardware revisions on its
   [IpodHardwareInfo](https://www.rockbox.org/wiki/IpodHardwareInfo) page.
@@ -323,9 +320,14 @@ rainbow-emu's code is its own. These were read for how the hardware behaves:
   [memory controller](https://daniel.haxx.se/sansa/memory_controller.txt), as clicky implements them.
 - The ATA command set, for the drive's interrupts in PIO and DMA transfers.
 
-The crates it uses are [`armv4t_emu`](https://github.com/daniel5151/armv4t_emu) (MIT), the CPU, and
-[`gdbstub`](https://github.com/daniel5151/gdbstub) with `gdbstub_arch` (MIT or Apache-2.0), the GDB server.
+The crates it uses are [`armv4t_emu`](https://github.com/daniel5151/armv4t_emu), the CPU, and
+[`gdbstub`](https://github.com/daniel5151/gdbstub) with `gdbstub_arch`, the GDB server.
+
+## Thanks
+
+RainbOS is inspired by [RepriseOS](https://github.com/RepriseOS), which brings patched firmware and extensions to the
+iPod Classic 6th generation. We wanted the same for the 4th generation mono. Thanks to the RepriseOS developers.
 
 ## Licence
 
-rainbow-emu is free software under the GNU General Public License, version 3 only; see [LICENSE](LICENSE).
+GPL-3.0. See [LICENSE](LICENSE).
