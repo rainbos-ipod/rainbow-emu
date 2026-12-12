@@ -14,8 +14,6 @@ use crate::system::{Stop, System};
 
 /// Free heap in bytes, from the research on 3.1.1's allocator.
 pub const HEAP_FREE: u32 = 0x103c_a088;
-/// How long each position of a `turn` takes.
-const TURN_STEP_US: u64 = 10_000;
 
 struct Probe {
     addr: u32,
@@ -179,11 +177,14 @@ impl<'a> Runner<'a> {
                 self.note(&format!("{} {}", if *down { "down" } else { "up" }, button_name(*button)));
                 self.sys.board.set_button(*button, *down);
             }
-            Command::Turn(n) => {
-                self.note(&format!("turn {n}"));
-                for _ in 0..n.unsigned_abs() {
-                    self.sys.board.turn_wheel(n.signum());
-                    self.wait_us(TURN_STEP_US)?;
+            Command::Turn { positions, per_event, every_us } => {
+                self.note(&format!("turn {positions}"));
+                let mut left = positions.unsigned_abs();
+                while left > 0 {
+                    let n = left.min(*per_event);
+                    self.sys.board.turn_wheel(positions.signum() * n as i32);
+                    left -= n;
+                    self.wait_us(*every_us)?;
                 }
             }
             Command::HoldSwitch(on) => {

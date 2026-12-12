@@ -6,6 +6,8 @@ use crate::devices::opto::Button;
 
 /// How long `press` holds a button down.
 pub const PRESS_US: u64 = 100_000;
+/// How often `turn` moves the wheel unless told otherwise.
+pub const TURN_EVERY_US: u64 = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -15,8 +17,9 @@ pub enum Command {
     RunCycles(u64),
     /// Hold a button down for `us`, then release it.
     Press { button: Button, us: u64 },
-    /// Turn the wheel one position every 10 ms; positive is clockwise.
-    Turn(i32),
+    /// Turn the wheel `positions`, `per_event` of them every `every_us`;
+    /// positive is clockwise.
+    Turn { positions: i32, per_event: u32, every_us: u64 },
     /// Press or release a button and leave it so, for holding several at once
     /// or through a reset.
     Button { button: Button, down: bool },
@@ -96,8 +99,19 @@ fn parse_line(src: &str) -> Result<Command, String> {
             Command::Button { button: button(args[0])?, down: word == "down" }
         }
         "turn" => {
-            need(1)?;
-            Command::Turn(args[0].parse().map_err(|_| format!("not a number: {}", args[0]))?)
+            if args.is_empty() || args.len() > 3 {
+                return Err("`turn` needs 1 to 3 arguments".into());
+            }
+            let positions = args[0].parse().map_err(|_| format!("not a number: {}", args[0]))?;
+            let per_event = match args.get(1) {
+                Some(a) => a.parse().ok().filter(|&n| n > 0).ok_or(format!("not a count of positions: {a}"))?,
+                None => 1,
+            };
+            let every_us = match args.get(2) {
+                Some(a) => duration(a)?,
+                None => TURN_EVERY_US,
+            };
+            Command::Turn { positions, per_event, every_us }
         }
         "hold-switch" => {
             need(1)?;
@@ -213,6 +227,7 @@ wait 10s
 press select   # past the Language menu
 hold menu 2s
 turn -14
+turn 96 4 8ms
 wait 250ms
 run-cycles 1000
 hold-switch on
@@ -238,23 +253,24 @@ usb unplug
                 (2, Command::Wait { us: 10_000_000 }),
                 (3, Command::Press { button: Button::Select, us: 100_000 }),
                 (4, Command::Press { button: Button::Menu, us: 2_000_000 }),
-                (5, Command::Turn(-14)),
-                (6, Command::Wait { us: 250_000 }),
-                (7, Command::RunCycles(1000)),
-                (8, Command::HoldSwitch(true)),
-                (9, Command::RunUntil(0x100d_31b4)),
-                (10, Command::Screenshot("main.png".into())),
-                (11, Command::ProbeDefine { name: "tracks".into(), addr: 0x1040_0000, width: Width::W16 }),
-                (12, Command::Probe("heap".into())),
-                (13, Command::ProbeAt { addr: 0xb6f2c, name: "heap".into() }),
-                (14, Command::Log("library loaded".into())),
-                (15, Command::Gdb(9001)),
-                (16, Command::Button { button: Button::Menu, down: true }),
-                (17, Command::Button { button: Button::Play, down: false }),
-                (18, Command::Record("tone.wav".into())),
-                (19, Command::RecordStop),
-                (20, Command::Usb(true)),
-                (21, Command::Usb(false)),
+                (5, Command::Turn { positions: -14, per_event: 1, every_us: 10_000 }),
+                (6, Command::Turn { positions: 96, per_event: 4, every_us: 8_000 }),
+                (7, Command::Wait { us: 250_000 }),
+                (8, Command::RunCycles(1000)),
+                (9, Command::HoldSwitch(true)),
+                (10, Command::RunUntil(0x100d_31b4)),
+                (11, Command::Screenshot("main.png".into())),
+                (12, Command::ProbeDefine { name: "tracks".into(), addr: 0x1040_0000, width: Width::W16 }),
+                (13, Command::Probe("heap".into())),
+                (14, Command::ProbeAt { addr: 0xb6f2c, name: "heap".into() }),
+                (15, Command::Log("library loaded".into())),
+                (16, Command::Gdb(9001)),
+                (17, Command::Button { button: Button::Menu, down: true }),
+                (18, Command::Button { button: Button::Play, down: false }),
+                (19, Command::Record("tone.wav".into())),
+                (20, Command::RecordStop),
+                (21, Command::Usb(true)),
+                (22, Command::Usb(false)),
             ]
         );
     }
@@ -264,7 +280,8 @@ usb unplug
         assert_eq!(parse("wait 1s\nfly away").unwrap_err(), "line 2: unknown command `fly`");
         assert_eq!(parse("press thumb").unwrap_err(), "line 1: unknown button `thumb`");
         assert_eq!(parse("wait 10").unwrap_err(), "line 1: a duration needs a unit: us, ms or s");
-        assert_eq!(parse("turn").unwrap_err(), "line 1: `turn` needs 1 argument");
+        assert_eq!(parse("turn").unwrap_err(), "line 1: `turn` needs 1 to 3 arguments");
+        assert_eq!(parse("turn 8 0").unwrap_err(), "line 1: not a count of positions: 0");
     }
 
     #[test]

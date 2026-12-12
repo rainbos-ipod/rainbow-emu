@@ -113,7 +113,7 @@ A script has one command per line, and `#` starts a comment. Every command runs 
 | `press <button>` | Holds `select`, `menu`, `play`, `next` or `previous` for 100 ms, then releases it |
 | `hold <button> <time>` | Holds a button for a span of time |
 | `down <button>`, `up <button>` | Presses or releases a button and leaves it so; `down` before any `wait` holds it from reset (see [The click wheel](#the-click-wheel)) |
-| `turn <n>` | Turns the wheel `n` positions, one every 10 ms; negative is anticlockwise |
+| `turn <n> [<per event> [<time>]]` | Turns the wheel `n` positions, one every 10 ms; negative is anticlockwise. `turn 96 4 8ms` moves four positions at once every 8 ms, as a fast spin on the player reports several positions in one packet |
 | `hold-switch on\|off` | Sets the Hold switch |
 | `usb plug\|unplug` | Plugs the player into a computer's USB port, or unplugs it; see [USB](#usb) |
 | `run-until <addr>` | Runs until either core is about to execute at `<addr>` |
