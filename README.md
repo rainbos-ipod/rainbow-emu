@@ -112,7 +112,7 @@ A script has one command per line, and `#` starts a comment. Every command runs 
 | `run-cycles <n>` | Runs for `n` cycles |
 | `press <button>` | Holds `select`, `menu`, `play`, `next` or `previous` for 100 ms, then releases it |
 | `hold <button> <time>` | Holds a button for a span of time |
-| `down <button>`, `up <button>` | Presses or releases a button and leaves it so; `down` before any `wait` holds it from reset |
+| `down <button>`, `up <button>` | Presses or releases a button and leaves it so; `down` before any `wait` holds it from reset (see [The click wheel](#the-click-wheel)) |
 | `turn <n>` | Turns the wheel `n` positions, one every 10 ms; negative is anticlockwise |
 | `hold-switch on\|off` | Sets the Hold switch |
 | `usb plug\|unplug` | Plugs the player into a computer's USB port, or unplugs it; see [USB](#usb) |
@@ -138,6 +138,11 @@ The wheel has 96 positions to a turn. As in clicky, it always reports a finger o
 (`0x862dc`) has a dead zone that, with the finger always down, applies once after boot: the first four positions
 do nothing, and from then on every five positions move a list by one row. `turn 14` moves two rows from the top
 of a fresh boot's first list, and `turn 5` one more.
+
+The wheel reports a change of a button, the wheel or Hold only after the firmware has set the controller up, and
+its status packets give the buttons as of the last such change, as the player does. A button held steadily from
+the reset never reaches 3.1.1's held-buttons word at `0x10419c6c` until some button changes; the firmware sees it
+by sending command `0x8000023a`, whose reply holds the buttons held now in bits 16 to 20.
 
 ## Probes
 
