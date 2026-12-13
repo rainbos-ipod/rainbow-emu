@@ -2,7 +2,8 @@
 
 An emulator for the iPod 4th generation with a black-and-white screen (PP5020, board revisions `0x00050013` and
 `0x00050014`). It boots Apple's own firmware, RetailOS 3.1.1, and gives the same run, instruction for instruction,
-every time. Use it to develop or study 4G firmware without an iPod: drive the click wheel from a script, take
+every time. It also emulates the iPod mini 2nd generation (PP5022), which boots its RetailOS 1.4.1 with
+`--model mini2g`; see [The mini 2G](#the-mini-2g). Use it to develop or study 4G firmware without an iPod: drive the click wheel from a script, take
 screenshots, record the audio, read memory, plug in a USB cable, or debug with GDB.
 
 rainbow-emu ships no Apple firmware. You download Apple's file yourself, as below.
@@ -29,7 +30,7 @@ needs nothing from RainbOS.
 The PP5020 and its devices follow [clicky](https://github.com/daniel5151/clicky), which is the reference for how
 the hardware behaves. Where rainbow-emu departs from clicky:
 
-- **4G mono only**, both board revisions.
+- **The 4G mono**, both board revisions, and **the mini 2G**. The 4G mono is the default.
 - **One thread and a cycle-counted clock.** One step runs one instruction on each running core and advances
   virtual time by one cycle; `--cycles-per-us` sets how many cycles make a microsecond (default 80). Timers, the
   RTC and the PCF50605's clock run on that clock, so two runs with the same inputs are identical. When both cores
@@ -79,7 +80,8 @@ new file instead. A 3.1.1 disk with music on it needs an iTunes database; the Ra
 
 | Option | What it sets |
 |---|---|
-| `--board 0x50013\|0x50014` | The board revision the boot loader reports (default `0x50014`) |
+| `--model 4g\|mini2g` | Which iPod (default `4g`, the 4G mono); see [The mini 2G](#the-mini-2g) |
+| `--board 0x50013\|0x50014` | The board revision the boot loader reports (default `0x50014`; `0x70000` with `--model mini2g`) |
 | `--power battery\|firewire\|usb` | What the firmware sees on the power pins (default `battery`). On FireWire or USB power, 3.1.1 left alone for about a minute of virtual time shows the full-screen "Charging" battery. `usb` is a charger; to plug into a computer, see [USB](#usb) |
 | `--disk-kind hdd\|flash` | What the drive reports in IDENTIFY. `hdd` is the stock Toshiba MK2004GAL (rotation rate not reported); `flash` is an iFlash SD adapter (non-rotating). Both report the same geometry and capacity |
 | `--steps <n>`, `--until <addr>` | Where the run stops |
@@ -91,7 +93,7 @@ Any access to a device the emulator does not model is reported once, unless `--q
 
 `--screenshot <file>` saves the LCD as a PNG when the run ends, and a script's `screenshot <name>` saves it at
 that point. The PNG holds the LCD controller's display RAM in four greys, 168 pixels wide, a little more than
-the 160 by 128 the screen shows.
+the 160 by 128 the screen shows. On the mini 2G it holds the 138 by 110 pixels the mini's screen shows.
 
 ## Scripts
 
@@ -260,6 +262,7 @@ unless it is set:
 | `RAINBOW_FIRMWARE` | Your own `Firmware-4.3.1.1`; see [Supplying the firmware](#supplying-the-firmware) |
 | `RAINBOW_LIBRARY` | A disk image made with `testlib --tracks 100 --audio` |
 | `RAINBOW_TONE_LIBRARY` | A disk image made with `testlib --tracks 100 --tone 441` |
+| `RAINBOW_MINI2G_FIRMWARE` | Your own `Firmware-7.2.6.1`; see [The mini 2G](#the-mini-2g) |
 
 ```sh
 testlib --tracks 100 --audio --out lib100-audio.img
@@ -280,24 +283,59 @@ RAINBOW_FIRMWARE=Firmware-4.3.1.1 RAINBOW_LIBRARY=lib100-audio.img RAINBOW_TONE_
 - `tests/wav.rs` (firmware, tone library) runs `scripts/tone.txt` twice with `--wav`, checks that both runs wrote
   identical files, and that the first track is 441 Hz in both channels with a peak of 16,384 (-6.02 dBFS, the
   level testlib writes).
+- `tests/mini.rs` (mini 2G firmware) boots 1.4.1 to its Language menu, checks that screenshots are 138 by 110,
+  presses Select to the main menu, turns to Settings, opens it and goes back with Menu, checking the highlighted
+  row and the hashes of four screens, saved under `target/tmp/mini`. With the tone library too, it plays the first
+  song and checks the I2S recording as `tests/wav.rs` does.
 
-The firmware tests take about 40 s together on an M-series Mac.
+The firmware tests take about 50 s together on an M-series Mac.
+
+## The mini 2G
+
+`--model mini2g` makes the board an iPod mini 2nd generation. Its restore image is `iPod_7.1.4.1.ipsw`, and the
+firmware partition image inside it is `Firmware-7.2.6.1`, RetailOS 1.4.1:
+
+```sh
+curl -O https://secure-appldnld.apple.com/iPod/SBML/osx/bundles/061-2690.20060912.PdMin/iPod_7.1.4.1.ipsw
+unzip iPod_7.1.4.1.ipsw Firmware-7.2.6.1
+target/release/rainbow-emu --model mini2g --firmware Firmware-7.2.6.1 --until-screen --quiet-steps 200000 \
+    --screenshot mini.png
+```
+
+On a blank disk 1.4.1 draws the first-boot Language menu after 60,645,376 steps, 2.8 s of virtual time. Select
+then opens the main menu, titled "iPod mini". Scripts, the wheel, disks made with testlib, `--wav` and GDB work as
+on the 4G mono. The mini differs from the 4G mono in:
+
+| | 4G mono | mini 2G |
+|---|---|---|
+| Chip ID at `0x70000000` | `PP5020D` | `PP5022C` |
+| Fast RAM | 96 KiB | 128 KiB |
+| `'IsyS'` tag | `0x40017f18` | `0x4001ff18`: RetailOS looks there when the chip ID's second digit is `2` |
+| Board revision | `0x5xxxx` | `0x7xxxx`: 1.4.1 asks for a reset otherwise |
+| Codec on I2C `0x1a` | WM8975 | WM8711 (Rockbox's `ipodmini2g.h`), keeping only what is written |
+| Screenshots | 168 by 128 | 138 by 110 |
+
+The PP5022's bits 22 and 30 of `0x7000003c` are a handshake: 1.4.1's reset path sets bit 22 and waits for bit 30
+before it resets the chip, and the emulator answers at once. Three registers 1.4.1 sets have no known effect and
+keep what is written: the cache controller's `+0x10` and `+0x14` and the device controller's `+0x48`. Both models
+share the mono LCD bridge and HD66753, the click wheel, the drive, the I2S output and the rest. The mini's screen
+shows rows 0 to 109 of the controller and the 138 columns 1.4.1 draws in.
 
 ## What is modelled
 
 | Block | Address | Notes |
 |---|---|---|
 | SDRAM | `0x10000000`, 32 MiB | Repeats every 32 MiB, cached and uncached (`0x9xxxxxxx`) |
-| Fast RAM | `0x40000000`, 96 KiB | |
+| Fast RAM | `0x40000000`, 96 KiB | 128 KiB on the mini 2G |
 | Memory controller | `0xf000f000` | Per core: the eight remapping windows and cache registers. Cache contents are not modelled |
 | CPU ID, mailbox, processor control | `0x60000000`, `0x60001000`, `0x60007000` | Sleep, timed waits and wake on interrupt. A mailbox set or a queue write interrupts; a clear does not |
 | Interrupt controller | `0x60004000` | Both banks, IRQ and FIQ, per core |
 | Timers, microsecond counter, RTC | `0x60005000` | |
 | Device and cache controllers, exception vectors | `0x60006000`, `0x6000c000`, `0x6000f000` | |
 | GPIO and its masked-write mirrors | `0x6000d000`, `0x6000d800` | Hold on A5; charging on B0, FireWire power on C2, USB power on D3 |
-| PP controller | `0x70000000` | Chip ID `PP5020D` |
+| PP controller | `0x70000000` | Chip ID `PP5020D`, or `PP5022C` on the mini 2G |
 | Mono LCD bridge and HD66753 | `0x70003000` | |
-| I2C with PCF50605 and WM8975 | `0x7000c000` | The PCF50605's clock starts at 2026-01-01 00:00 UTC |
+| I2C with PCF50605 and WM8975 (WM8711 on the mini 2G) | `0x7000c000` | The PCF50605's clock starts at 2026-01-01 00:00 UTC |
 | Click wheel controller | `0x7000c100` | Five buttons, 96 wheel positions, Hold. Always touched, as in clicky |
 | IDE controller and drive | `0xc3000000` | PIO and the controller's DMA engine. As ATA has it, no interrupt before a write's first block, none in a DMA write until it ends, and none after a PIO read's last block. Written sectors are tracked for write-back |
 | APB DMA | `0x6000a000` | Four channels, flow control on request lines, end-of-block interrupt on line 26. Double buffering is not modelled |
@@ -311,7 +349,7 @@ The boot ROM and Apple's flash loader are not emulated. `src/hle.rs` does what t
 `osos` to SDRAM, starts both cores at its entry point in supervisor mode, writes the `sysinfo` record at
 `0x4000ff18` with the board revision at `+0x128`, and enables GPIO A5. 3.1.1 finds `sysinfo` through a two-word
 record at `0x40017f18`, the tag `'IsyS'` then the pointer, and reboots without the tag; clicky as published
-writes only the pointer, so it does not boot 3.1.1.
+writes only the pointer, so it does not boot 3.1.1. On the mini 2G the record is at `0x4001ff18`.
 
 ## References
 

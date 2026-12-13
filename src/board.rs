@@ -1,5 +1,6 @@
-//! The iPod 4G board: SDRAM, the PP5020's fast RAM and devices, and the
+//! The board: SDRAM, the PP5020's or PP5022's fast RAM and devices, and the
 //! routing of each access through the accessing core's memory controller.
+//! `Model` says which iPod it is.
 
 use std::io::Write;
 
@@ -10,6 +11,7 @@ use crate::devices::firewire::Firewire;
 use crate::devices::flash::Flash;
 use crate::devices::gpio::{mirror_write, GpioBlock};
 use crate::devices::i2c::{I2c, Pcf50605, Wm8975};
+use crate::devices::wm8711::Wm8711;
 use crate::devices::i2s::I2s;
 use crate::devices::ide::Eide;
 use crate::devices::intcon::{IntCon, Lines};
@@ -25,11 +27,88 @@ use crate::ctx::Event;
 pub const SDRAM_BASE: u32 = 0x1000_0000;
 pub const SDRAM_SIZE: usize = 32 << 20;
 pub const IRAM_BASE: u32 = 0x4000_0000;
+/// Fast RAM on the PP5020. The PP5022 has 128 KiB; see `Model::iram_size`.
 pub const IRAM_SIZE: usize = 96 << 10;
 /// clicky fills RAM with '-' so stray reads of uninitialised memory stand out.
 pub const RAM_FILL: u8 = b'-';
 
+/// Which iPod the board is. The 4G mono is the default; the mini 2G is the
+/// same board with a PP5022, a smaller panel on the same LCD controller and a
+/// WM8711 codec in place of the WM8975.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Model {
+    #[default]
+    Mono4g,
+    Mini2g,
+}
+
+impl Model {
+    pub fn parse(s: &str) -> Option<Model> {
+        match s {
+            "4g" | "4g-mono" => Some(Model::Mono4g),
+            "mini2g" | "mini-2g" => Some(Model::Mini2g),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Model::Mono4g => "4G mono",
+            Model::Mini2g => "mini 2G",
+        }
+    }
+
+    /// The chip ID at 0x70000000, as its eight ASCII bytes.
+    pub fn chip_id(self) -> &'static [u8; 8] {
+        match self {
+            Model::Mono4g => b"PP5020D ",
+            Model::Mini2g => b"PP5022C ",
+        }
+    }
+
+    /// A PP5022: 128 KiB of fast RAM, the `'IsyS'` tag at its top and the
+    /// handshake on bits 22 and 30 of 0x7000003c.
+    pub fn pp5022(self) -> bool {
+        self == Model::Mini2g
+    }
+
+    pub fn iram_size(self) -> usize {
+        if self.pp5022() {
+            128 << 10
+        } else {
+            IRAM_SIZE
+        }
+    }
+
+    /// `boardHwSwInterfaceRev`. RetailOS checks the top half: 5 on the 4G
+    /// mono, 7 on the mini 2G (1.4.1's check is at 0x105bd8).
+    pub fn default_board_rev(self) -> u32 {
+        match self {
+            Model::Mono4g => 0x0005_0014,
+            Model::Mini2g => 0x0007_0000,
+        }
+    }
+
+    pub fn board_rev_ok(self, rev: u32) -> bool {
+        match self {
+            Model::Mono4g => matches!(rev, 0x0005_0013 | 0x0005_0014),
+            Model::Mini2g => rev >> 16 == 7,
+        }
+    }
+
+    /// The panel's size in pixels, where screenshots crop the controller's
+    /// RAM to it: 138 by 110 on the mini 2G. `None` keeps the 4G mono's
+    /// screenshots as they were, the controller's 168-pixel rows.
+    pub fn screen_size(self) -> Option<(usize, usize)> {
+        match self {
+            Model::Mono4g => None,
+            Model::Mini2g => Some((138, 110)),
+        }
+    }
+}
+
 pub struct Board {
+    pub model: Model,
     pub sdram: Vec<u8>,
     pub iram: Vec<u8>,
     pub flash: Flash,
@@ -141,10 +220,13 @@ enum Target<'a> {
 }
 
 impl Board {
-    pub fn new(board_rev: u32, rtc_epoch: u64, power: Power, disk: Vec<u8>) -> Board {
+    pub fn new(model: Model, board_rev: u32, rtc_epoch: u64, power: Power, disk: Vec<u8>) -> Board {
         let mut i2c = I2c::new();
         i2c.attach(0x08, Box::new(Pcf50605::new(rtc_epoch)));
-        i2c.attach(0x1a, Box::new(Wm8975));
+        match model {
+            Model::Mono4g => i2c.attach(0x1a, Box::new(Wm8975)),
+            Model::Mini2g => i2c.attach(0x1a, Box::new(Wm8711::default())),
+        }
         let mut gpio = [GpioBlock::new("gpio-abcd"), GpioBlock::new("gpio-efgh"), GpioBlock::new("gpio-ijkl")];
         // Hold is active low: high means the switch is off.
         gpio[0].set_input(GPIO_HOLD, true);
@@ -152,8 +234,9 @@ impl Board {
         gpio[0].set_input(GPIO_FIREWIRE_POWER, power != Power::Firewire);
         gpio[0].set_input(GPIO_USB_POWER, power == Power::Usb);
         Board {
+            model,
             sdram: vec![RAM_FILL; SDRAM_SIZE],
-            iram: vec![RAM_FILL; IRAM_SIZE],
+            iram: vec![RAM_FILL; model.iram_size()],
             flash: Flash::new(board_rev),
             memcon: [MemCon::new(), MemCon::new()],
             cachecon: CacheCon::default(),
@@ -167,7 +250,7 @@ impl Board {
             usec: UsecTimer,
             rtc: Rtc::default(),
             devcon: DevCon::default(),
-            ppcon: PpCon::default(),
+            ppcon: PpCon::new(model.chip_id(), model.pp5022()),
             gpio,
             i2c,
             opto: Opto::new(),
@@ -190,6 +273,21 @@ impl Board {
 
     pub fn set_button(&mut self, button: Button, pressed: bool) {
         self.opto.set_button(button, pressed);
+    }
+
+    /// The panel as 2-bit levels, 0 black to 3 white: the LCD controller's
+    /// image, cropped to the model's panel. 1.4.1 never sets the controller's
+    /// driver output or screen position registers (the boot loader does, and
+    /// rainbow-emu does not run it), and draws in the first 138 columns of
+    /// the image and rows 0 to 109, which is Rockbox's unflipped mini setup.
+    pub fn screen(&self) -> (usize, usize, Vec<u8>) {
+        let (w, h, px) = self.lcd.lcd.render();
+        let Some((sw, sh)) = self.model.screen_size() else {
+            return (w, h, px);
+        };
+        let (sw, sh) = (sw.min(w), sh.min(h));
+        let px = px.chunks_exact(w).take(sh).flat_map(|row| &row[..sw]).copied().collect();
+        (sw, sh, px)
     }
 
     /// Turns the click wheel by `clicks` of the 96 positions in a turn;
@@ -238,7 +336,9 @@ impl Board {
         use Target::Dev as D;
         match phys {
             0x1000_0000..=0x11ff_ffff => Target::Sdram((phys - SDRAM_BASE) as usize),
-            0x4000_0000..=0x4001_7fff => Target::Iram((phys - IRAM_BASE) as usize),
+            0x4000_0000..=0x4001_ffff if ((phys - IRAM_BASE) as usize) < self.iram.len() => {
+                Target::Iram((phys - IRAM_BASE) as usize)
+            }
             0x0000_0000..=0x000f_ffff => D(&mut self.flash, phys),
             0x6000_0000..=0x6000_0fff => D(&mut self.cpuid, phys - 0x6000_0000),
             0x6000_1000..=0x6000_102f => D(&mut self.mailbox, phys - 0x6000_1000),
@@ -439,9 +539,10 @@ impl Board {
     /// Reads RAM by physical address without side effects, for probes and
     /// debuggers. Returns None outside SDRAM and fast RAM.
     pub fn peek(&mut self, addr: u32, width: Width) -> Option<u32> {
+        let iram_len = self.iram.len();
         match self.route(Core::Cpu, alias_sdram(addr)) {
             Target::Sdram(o) if o + width.bytes() as usize <= SDRAM_SIZE => Some(ram_read(&self.sdram, o, &width)),
-            Target::Iram(o) if o + width.bytes() as usize <= IRAM_SIZE => Some(ram_read(&self.iram, o, &width)),
+            Target::Iram(o) if o + width.bytes() as usize <= iram_len => Some(ram_read(&self.iram, o, &width)),
             _ => None,
         }
     }

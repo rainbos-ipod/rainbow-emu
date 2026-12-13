@@ -3,7 +3,7 @@ use std::process::ExitCode;
 
 use std::path::Path;
 
-use rainbow_emu::board::{Power, Trace};
+use rainbow_emu::board::{Model, Power, Trace};
 use rainbow_emu::devices::ide::DiskKind;
 use rainbow_emu::runner::Runner;
 use rainbow_emu::system::{Config, Stop, System};
@@ -19,7 +19,9 @@ usage: rainbow-emu --firmware <file> [options]
   --save-disk <file>     when the run ends, write the whole disk to <file>
   --disk-kind <kind>     what the drive reports in IDENTIFY: hdd (a Toshiba
                          MK2004GAL) or flash (an iFlash adapter) (default hdd)
-  --board <rev>          0x50013 or 0x50014 (default 0x50014)
+  --model <model>        the iPod: 4g (the 4G mono) or mini2g (default 4g)
+  --board <rev>          the board revision: 0x50013 or 0x50014 on the 4G mono
+                         (default 0x50014), 0x7xxxx on the mini 2G (default 0x70000)
   --power <source>       battery, firewire or usb (default battery)
   --cycles-per-us <n>    instructions per virtual microsecond (default 80)
   --steps <n>            stop after n steps (default 300000000; no limit with --script)
@@ -87,6 +89,8 @@ fn parse_args() -> Result<Args, String> {
         wav: None,
         quiet: false,
     };
+    let mut model = Model::Mono4g;
+    let mut board_rev = None;
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut val = || it.next().ok_or(format!("{arg} needs a value"));
@@ -104,7 +108,11 @@ fn parse_args() -> Result<Args, String> {
                 a.cfg.disk_kind = DiskKind::parse(&v).ok_or(format!("unknown disk kind {v}"))?;
             }
             "--blank-disk-mib" => a.blank_mib = parse_num(&val()?)? as usize,
-            "--board" => a.cfg.board_rev = parse_num(&val()?)? as u32,
+            "--model" => {
+                let v = val()?;
+                model = Model::parse(&v).ok_or(format!("unknown model {v}"))?;
+            }
+            "--board" => board_rev = Some(parse_num(&val()?)? as u32),
             "--cycles-per-us" => a.cfg.cycles_per_us = parse_num(&val()?)?.max(1),
             "--steps" => a.steps = Some(parse_num(&val()?)?),
             "--until" => a.until = Some(parse_num(&val()?)? as u32),
@@ -137,8 +145,10 @@ fn parse_args() -> Result<Args, String> {
     if a.write_back && a.disk.is_none() {
         return Err("--write-back needs --disk".into());
     }
-    if !matches!(a.cfg.board_rev, 0x0005_0013 | 0x0005_0014) {
-        eprintln!("warning: board revision {:#x} is not a 4G mono revision", a.cfg.board_rev);
+    a.cfg.model = model;
+    a.cfg.board_rev = board_rev.unwrap_or(model.default_board_rev());
+    if !model.board_rev_ok(a.cfg.board_rev) {
+        eprintln!("warning: board revision {:#x} is not a {} revision", a.cfg.board_rev, model.name());
     }
     Ok(a)
 }

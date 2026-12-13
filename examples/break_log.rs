@@ -2,7 +2,7 @@
 //! firmware paths such as a menu selection. Breakpoints count only after the `arm` step, so navigation before it
 //! is not logged.
 //!
-//! cargo run --release --example break_log -- --firmware <file> --disk <img> --break 0x951e0 [--break ...]
+//! cargo run --release --example break_log -- --firmware <file> --disk <img> [--model mini2g] --break 0x951e0 [--break ...]
 //!     [--mem r8:0:8] [--max 200] [--shot out.png] --do wait:10000 --do press:select --do turn:9 --do arm
 //!     --do press:select --do wait:2000
 //!
@@ -21,7 +21,7 @@ use armv4t_emu::{reg, Cpu};
 use rainbow_emu::ctx::Core;
 use rainbow_emu::devices::opto::Button;
 use rainbow_emu::system::{Config, Stop, System};
-use rainbow_emu::board::{WatchKind, Width};
+use rainbow_emu::board::{Model, WatchKind, Width};
 
 fn num(s: &str) -> u64 {
     match s.strip_prefix("0x") {
@@ -169,6 +169,7 @@ impl Tracer {
 
 fn main() {
     let (mut firmware, mut disk, mut shot) = (None, None, None);
+    let mut model = Model::Mono4g;
     let (mut breaks, mut steps, mut mem, mut max) = (Vec::new(), Vec::new(), Vec::new(), 500u64);
     let (mut sets, mut watches) = (Vec::new(), Vec::new());
     let mut it = std::env::args().skip(1);
@@ -177,6 +178,7 @@ fn main() {
         match a.as_str() {
             "--firmware" => firmware = Some(val()),
             "--disk" => disk = Some(val()),
+            "--model" => model = Model::parse(&val()).expect("model: 4g or mini2g"),
             "--break" => breaks.push(num(&val()) as u32),
             "--watch" => watches.push(num(&val()) as u32),
             "--do" => steps.push(val()),
@@ -200,7 +202,10 @@ fn main() {
     }
     let firmware = std::fs::read(firmware.expect("--firmware")).unwrap();
     let disk = std::fs::read(disk.expect("--disk")).unwrap();
-    let cfg = Config { board_rev: 0x0005_0013, ..Config::default() };
+    let cfg = match model {
+        Model::Mono4g => Config { board_rev: 0x0005_0013, ..Config::default() },
+        m => Config::for_model(m),
+    };
     let mut sys = System::new(&cfg, &firmware, disk).unwrap();
     sys.ctx.quiet = true;
     let mut t = Tracer { sys, breaks, watches, armed: false, mem, hits: 0, max, sets };

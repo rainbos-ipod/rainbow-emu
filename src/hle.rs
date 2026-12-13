@@ -51,6 +51,11 @@ pub fn parse_firmware(fw: &[u8]) -> Result<Vec<Image>, String> {
 /// pair that tells RetailOS where to find it.
 pub const SYSINFO_LOC: u32 = 0x4000_ff18;
 pub const SYSINFO_TAG: u32 = 0x4001_7f18;
+/// RetailOS looks for the tag here instead when the chip ID's second digit
+/// is '2' (1.4.1's functions at 0x5fc and 0x944; 3.1.1 has the same test at
+/// 0x10fa60): 0x100 bytes below the top of the PP5022's fast RAM, as
+/// `SYSINFO_TAG` is below the PP5020's.
+pub const SYSINFO_TAG_PP5022: u32 = 0x4001_ff18;
 pub const SYSINFO_LEN: u32 = 0x184;
 /// Offset of `boardHwSwInterfaceRev` in `sysinfo`.
 pub const BOARD_REV_OFFSET: usize = 0x128;
@@ -76,8 +81,9 @@ pub fn boot(fw: &[u8], board: &mut Board, ctx: &mut Ctx, cpu: &mut Cpu, cop: &mu
     sysinfo[BOARD_REV_OFFSET..].copy_from_slice(&board_rev.to_le_bytes());
     let iram = |a: u32| (a - IRAM_BASE) as usize;
     board.iram[iram(SYSINFO_LOC)..iram(SYSINFO_LOC) + sysinfo.len()].copy_from_slice(&sysinfo);
-    board.iram[iram(SYSINFO_TAG)..iram(SYSINFO_TAG) + 4].copy_from_slice(b"IsyS");
-    board.iram[iram(SYSINFO_TAG) + 4..iram(SYSINFO_TAG) + 8].copy_from_slice(&SYSINFO_LOC.to_le_bytes());
+    let tag = if board.model.pp5022() { SYSINFO_TAG_PP5022 } else { SYSINFO_TAG };
+    board.iram[iram(tag)..iram(tag) + 4].copy_from_slice(b"IsyS");
+    board.iram[iram(tag) + 4..iram(tag) + 8].copy_from_slice(&SYSINFO_LOC.to_le_bytes());
 
     // The loader enables GPIO A5, the Hold switch.
     board.gpio[0].w32(ctx, 0x00, 0x20);

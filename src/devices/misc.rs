@@ -25,11 +25,14 @@ impl Dev for CpuIdReg {
 }
 
 /// Cache controller. Bit 4 of the control register enables the exception
-/// vector table in the EVP block.
+/// vector table in the EVP block. The mini 2G's 1.4.1 sets bit 19 and clears
+/// bit 18 of +0x10, and clears bit 19 of +0x14 (0x106790 to 0x1067b8); what
+/// they do is not known, so they only keep their values.
 #[derive(Default)]
 pub struct CacheCon {
     pub local_evt: bool,
     cache_enable: bool,
+    unknown: [u32; 2],
 }
 
 impl Dev for CacheCon {
@@ -39,6 +42,7 @@ impl Dev for CacheCon {
     fn r32(&mut self, ctx: &mut Ctx, off: u32) -> u32 {
         match off {
             0x00 => ((self.local_evt as u32) << 4) | ((self.cache_enable as u32) << 1),
+            0x10 | 0x14 => self.unknown[(off as usize - 0x10) / 4],
             _ => {
                 ctx.unimplemented("cachecon", off, Access::Read);
                 0
@@ -51,7 +55,8 @@ impl Dev for CacheCon {
                 self.local_evt = val & (1 << 4) != 0;
                 self.cache_enable = val & (1 << 1) != 0;
             }
-            0x10 | 0x34 => {}
+            0x10 | 0x14 => self.unknown[(off as usize - 0x10) / 4] = val,
+            0x34 => {}
             _ => ctx.unimplemented("cachecon", off, Access::Write),
         }
     }
@@ -191,6 +196,9 @@ pub struct DevCon {
     pll_control: u32,
     pll_status: u32,
     cache_priority: u32,
+    /// The mini 2G's 1.4.1 clears bit 31 here, from fast RAM at 0x40000c20;
+    /// what it does is not known.
+    unknown_48: u32,
     mystery_i2c: u32,
     mystery_c8: u32,
 }
@@ -215,6 +223,7 @@ impl Dev for DevCon {
             0x38 => (ctx.cycles & 0xffff) as u32,
             0x3c => self.pll_status,
             0x44 => self.cache_priority,
+            0x48 => self.unknown_48,
             0x4c | 0xa0 => 0,
             0xa4 => self.mystery_i2c,
             0xc8 => self.mystery_c8,
@@ -239,6 +248,7 @@ impl Dev for DevCon {
             0x34 => self.pll_control = val,
             0x3c => self.pll_status = val,
             0x44 => self.cache_priority = val & 0xff,
+            0x48 => self.unknown_48 = val,
             0xa4 => self.mystery_i2c = val,
             0xc8 => self.mystery_c8 = val,
             0x2c | 0x38 | 0x4c | 0x84 | 0xa0 | 0xb0 | 0xc0 | 0xc4 => {}
@@ -250,6 +260,8 @@ impl Dev for DevCon {
 /// The PP controller: chip ID, device init and timing registers, and GPO32.
 #[derive(Default)]
 pub struct PpCon {
+    chip_id: [u32; 2],
+    pp5022: bool,
     dev_init: [u32; 8],
     dev_timing: [u32; 3],
     bootstrap: [u32; 2],
@@ -261,14 +273,35 @@ pub struct PpCon {
     gpo_input_enable: u32,
 }
 
+impl PpCon {
+    pub fn new(chip_id: &[u8; 8], pp5022: bool) -> PpCon {
+        PpCon {
+            chip_id: [
+                u32::from_be_bytes(chip_id[4..].try_into().unwrap()),
+                u32::from_be_bytes(chip_id[..4].try_into().unwrap()),
+            ],
+            pp5022,
+            ..PpCon::default()
+        }
+    }
+}
+
+/// XMB_RAM_CFG (Rockbox's name for 0x7000003c). On the PP5022, 1.4.1's reset
+/// path in fast RAM sets bit 22, waits for bit 30, then resets the chip through
+/// the device controller (0x4000046c to 0x4000048c). Here the request completes
+/// at once, and clearing it clears the answer, so a reset is seen as one instead
+/// of a hang.
+const XMB_RAM_REQUEST: u32 = 1 << 22;
+const XMB_RAM_DONE: u32 = 1 << 30;
+
 impl Dev for PpCon {
     fn name(&self) -> &'static str {
         "ppcon"
     }
     fn r32(&mut self, ctx: &mut Ctx, off: u32) -> u32 {
         match off {
-            0x00 => u32::from_be_bytes(*b"20D "),
-            0x04 => u32::from_be_bytes(*b"PP50"),
+            0x00 => self.chip_id[0],
+            0x04 => self.chip_id[1],
             0x08 => self.bootstrap[0],
             0x0c => self.bootstrap[1],
             0x10..=0x2c if off & 3 == 0 => {
@@ -305,7 +338,15 @@ impl Dev for PpCon {
             0x30 => self.dev_timing[0] = val,
             0x34 => self.dev_timing[1] = val,
             // clicky: the flash boot loader waits for this bit.
-            0x3c => self.dev_timing[2] = val | 0x8000_0000,
+            0x3c => {
+                self.dev_timing[2] = val | 0x8000_0000;
+                if self.pp5022 {
+                    self.dev_timing[2] &= !XMB_RAM_DONE;
+                    if val & XMB_RAM_REQUEST != 0 {
+                        self.dev_timing[2] |= XMB_RAM_DONE;
+                    }
+                }
+            }
             0x38 => self.unknown_38 = val,
             0x40 => self.unknown_40 = val,
             0x44 => self.unknown_44 = val & 0xffff,
@@ -365,6 +406,22 @@ impl Dev for Serial {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pp5022_answers_a_request_on_0x7000003c_and_the_pp5020_does_not() {
+        let mut ctx = Ctx::new(80);
+        let mut pp5022 = PpCon::new(b"PP5022C ", true);
+        assert_eq!(pp5022.r32(&mut ctx, 0x00).to_be_bytes(), *b"22C ");
+        pp5022.w32(&mut ctx, 0x3c, 0x4fa);
+        assert_eq!(pp5022.r32(&mut ctx, 0x3c), 0x8000_04fa);
+        pp5022.w32(&mut ctx, 0x3c, 0x8040_04fa);
+        assert_eq!(pp5022.r32(&mut ctx, 0x3c), 0xc040_04fa);
+        pp5022.w32(&mut ctx, 0x3c, 0x8000_04fa);
+        assert_eq!(pp5022.r32(&mut ctx, 0x3c), 0x8000_04fa);
+        let mut pp5020 = PpCon::new(b"PP5020D ", false);
+        pp5020.w32(&mut ctx, 0x3c, 0x8040_04fa);
+        assert_eq!(pp5020.r32(&mut ctx, 0x3c), 0x8040_04fa);
+    }
 
     #[test]
     fn clearing_a_mailbox_bit_does_not_interrupt_the_other_core_again() {

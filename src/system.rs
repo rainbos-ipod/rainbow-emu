@@ -3,13 +3,16 @@
 
 use armv4t_emu::{reg, Cpu, Exception, Memory, Mode};
 
-use crate::board::{Board, Power, Watch, WatchKind, Width};
+use crate::board::{Board, Model, Power, Watch, WatchKind, Width};
 use crate::ctx::{Core, Ctx, Event, NEVER};
 use crate::devices::ide::{DiskKind, DmaWord};
 use crate::devices::memcon::{alias_sdram, Kind};
 
 pub struct Config {
-    /// `boardHwSwInterfaceRev`: 0x00050013 or 0x00050014 on the 4G mono.
+    /// Which iPod: the 4G mono unless set.
+    pub model: Model,
+    /// `boardHwSwInterfaceRev`: 0x00050013 or 0x00050014 on the 4G mono,
+    /// 0x0007xxxx on the mini 2G.
     pub board_rev: u32,
     /// Instructions per microsecond of virtual time.
     pub cycles_per_us: u64,
@@ -22,8 +25,16 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Config {
+        Config::for_model(Model::Mono4g)
+    }
+}
+
+impl Config {
+    /// The defaults for `model`, with its usual board revision.
+    pub fn for_model(model: Model) -> Config {
         Config {
-            board_rev: 0x0005_0014,
+            model,
+            board_rev: model.default_board_rev(),
             cycles_per_us: 80,
             rtc_epoch: 1_767_225_600, // 2026-01-01 00:00:00 UTC
             power: Power::Battery,
@@ -126,7 +137,7 @@ impl System {
         let mut sys = System {
             cpu: Cpu::new(),
             cop: Cpu::new(),
-            board: Board::new(cfg.board_rev, cfg.rtc_epoch, cfg.power, disk),
+            board: Board::new(cfg.model, cfg.board_rev, cfg.rtc_epoch, cfg.power, disk),
             ctx: Ctx::new(cfg.cycles_per_us),
             steps: 0,
             retired: [0; 2],

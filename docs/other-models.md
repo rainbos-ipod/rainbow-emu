@@ -78,7 +78,12 @@ A script that turns the wheel 14 positions and presses Select twice reaches the 
 The mono LCD bridge at `0x70003000` with the HD66753 model draws the mini's screen unchanged, and the click wheel at
 `0x7000c100` works unchanged.
 
-**What is missing.**
+**Since then.** Ticket 0207 turned the spike into `--model mini2g` on `main`; the README's "The mini 2G" section
+describes it. One correction to item 2 above: with the right revision, 1.4.1 never touches bits 22 and 30 of
+`0x7000003c` on its way to the menus. The wait is on its reset path in fast RAM (`0x4000046c` to `0x4000048c`), which
+the spike reached while the revision was still `0x50014` (V).
+
+**What was missing** (all done in 0207 except the codec's effect on the sound):
 
 - A real model for `0x7000003c`, and three registers the run reports as unmodelled: cache controller `+0x10` and
   `+0x14`, and device controller `+0x48` (V).

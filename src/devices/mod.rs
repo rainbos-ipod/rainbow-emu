@@ -18,6 +18,7 @@ pub mod misc;
 pub mod opto;
 pub mod timers;
 pub mod usb;
+pub mod wm8711;
 
 /// A memory-mapped device. Offsets are relative to the device's base.
 ///
