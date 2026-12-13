@@ -10,8 +10,10 @@ use crate::devices::cpucon::CpuCon;
 use crate::devices::firewire::Firewire;
 use crate::devices::flash::Flash;
 use crate::devices::gpio::{mirror_write, GpioBlock};
-use crate::devices::i2c::{I2c, Pcf50605, Wm8975};
+use crate::devices::headphone;
+use crate::devices::i2c::{I2c, Pcf50605};
 use crate::devices::wm8711::Wm8711;
+use crate::devices::wm8975::Wm8975;
 use crate::devices::i2s::I2s;
 use crate::devices::ide::Eide;
 use crate::devices::intcon::{IntCon, Lines};
@@ -135,6 +137,8 @@ pub struct Board {
     ahb_dma: RegFile,
     pub apb_dma: ApbDma,
     pub i2s: I2s,
+    /// The codec's headphone gain and its log of register writes, from either chip.
+    pub codec: headphone::Shared,
     tv: RegFile,
     pwm: RegFile,
     pub usb: Usb,
@@ -221,11 +225,12 @@ enum Target<'a> {
 
 impl Board {
     pub fn new(model: Model, board_rev: u32, rtc_epoch: u64, power: Power, disk: Vec<u8>) -> Board {
+        let codec = headphone::Shared::default();
         let mut i2c = I2c::new();
         i2c.attach(0x08, Box::new(Pcf50605::new(rtc_epoch)));
         match model {
-            Model::Mono4g => i2c.attach(0x1a, Box::new(Wm8975)),
-            Model::Mini2g => i2c.attach(0x1a, Box::new(Wm8711::default())),
+            Model::Mono4g => i2c.attach(0x1a, Box::new(Wm8975::new(codec.clone()))),
+            Model::Mini2g => i2c.attach(0x1a, Box::new(Wm8711::new(codec.clone()))),
         }
         let mut gpio = [GpioBlock::new("gpio-abcd"), GpioBlock::new("gpio-efgh"), GpioBlock::new("gpio-ijkl")];
         // Hold is active low: high means the switch is off.
@@ -260,7 +265,8 @@ impl Board {
             serial: [Serial::default(), Serial::default()],
             ahb_dma: RegFile::new("ahb-dma", 0x2000),
             apb_dma: ApbDma::new(),
-            i2s: I2s::new(),
+            i2s: I2s::new(codec.clone()),
+            codec,
             tv: RegFile::new("tv-out?", 0x100),
             pwm: RegFile::new("pwm", 0x40),
             usb: Usb::new(),

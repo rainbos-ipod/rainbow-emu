@@ -1,11 +1,13 @@
 //! The I2S controller's output side. Its 16-slot FIFO drains one frame per
 //! sample period of virtual time at 44.1 kHz, as in clicky, and asks APB DMA
 //! for more when enough slots are free. The samples are counted, and kept
-//! while `recording` is set.
+//! while `recording` is set, each with the codec's headphone gain as it
+//! played, for the headphone recording.
 
 use std::collections::VecDeque;
 
 use crate::ctx::{Access, Ctx};
+use crate::devices::headphone;
 use crate::devices::Dev;
 
 const FIFO_SLOTS: usize = 16;
@@ -30,10 +32,15 @@ pub struct I2s {
     pub frames_played: u64,
     /// While set, every FIFO word played, in order.
     pub recording: Option<Vec<u32>>,
+    /// For each frame in `recording`, the headphone gain registers it played
+    /// at, as `headphone::Headphone::headphone` gives them.
+    pub recording_gain: Vec<u32>,
+    codec: headphone::Shared,
 }
 
 impl I2s {
-    pub fn new() -> I2s {
+    /// The output, scaling its headphone recording by `codec`'s gain.
+    pub fn new(codec: headphone::Shared) -> I2s {
         let mut i2s = I2s {
             control: 0,
             // clicky's reset value: channel_bit_cnt 0x1f.
@@ -45,6 +52,8 @@ impl I2s {
             drq: false,
             frames_played: 0,
             recording: None,
+            recording_gain: Vec::new(),
+            codec,
         };
         i2s.update_drq();
         i2s
@@ -69,16 +78,42 @@ impl I2s {
         }
         let played = self.fifo.drain(..n);
         match &mut self.recording {
-            Some(r) => r.extend(played),
+            Some(r) => {
+                r.extend(played);
+                self.recording_gain.resize(r.len(), self.codec.borrow().headphone());
+            }
             None => drop(played),
         }
         self.frames_played += n as u64;
         self.update_drq();
     }
 
+    /// Starts keeping what plays, unless it is kept already. Returns where
+    /// the frames from now on start in `recording`, and whether this started it.
+    pub fn start_recording(&mut self) -> (usize, bool) {
+        if let Some(r) = &self.recording {
+            return (r.len(), false);
+        }
+        self.recording = Some(Vec::new());
+        self.recording_gain.clear();
+        (0, true)
+    }
+
+    pub fn stop_recording(&mut self) {
+        self.recording = None;
+        self.recording_gain.clear();
+    }
+
     /// A WAV of what was recorded, at the rate the FIFO plays.
     pub fn recording_wav(&self) -> Option<Vec<u8>> {
         self.recording.as_ref().map(|r| crate::wav::encode(r, SAMPLE_RATE as u32))
+    }
+
+    /// A WAV of what the headphones got from the recording from frame
+    /// `start` on: each sample scaled by the headphone gain it played at.
+    pub fn headphone_wav(&self, start: usize) -> Option<Vec<u8>> {
+        let r = self.recording.as_ref()?;
+        Some(crate::wav::encode_headphone(&r[start..], &self.recording_gain[start..], SAMPLE_RATE as u32))
     }
 
     fn update_drq(&mut self) {

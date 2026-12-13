@@ -1,6 +1,7 @@
 //! Runs scripts/tone.txt twice through the command line with `--wav`, and
 //! checks the recordings: the same bytes both times, and the 441 Hz tone the
-//! library holds at the level it holds it. Set RAINBOW_FIRMWARE to your own
+//! library holds at the level it holds it. The headphone recording is the
+//! same tone at the gain the codec log shows 3.1.1 wrote. Set RAINBOW_FIRMWARE to your own
 //! copy of Firmware-4.3.1.1 and RAINBOW_TONE_LIBRARY to a testlib image made
 //! with `--tracks 100 --tone 441`.
 
@@ -18,6 +19,10 @@ fn run(fw: &str, disk: &str, out: &Path) {
         .arg(out)
         .arg("--wav")
         .arg(out.join("whole.wav"))
+        .arg("--headphone-wav")
+        .arg(out.join("headphone.wav"))
+        .arg("--codec-log")
+        .arg(out.join("codec.txt"))
         .stdout(std::process::Stdio::null())
         .status()
         .unwrap();
@@ -72,4 +77,31 @@ fn a_played_tone_is_recorded_at_its_frequency_and_level_the_same_every_run() {
     assert_eq!(peak, 16_384);
     let rms = (left.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / left.len() as f64).sqrt();
     assert!((rms - 16_384.0 / 2f64.sqrt()).abs() < 20.0, "RMS {rms}");
+}
+
+#[test]
+fn the_headphone_recording_is_the_tone_at_the_gain_3_1_1_wrote() {
+    let Some([fw, lib]) = common::inputs([common::FIRMWARE, common::TONE_LIBRARY]) else { return };
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wav-headphone");
+    run(&fw, &lib, &out);
+    // 3.1.1 first writes the headphone gain as the song starts: the left, then the right with the update and
+    // zero-cross bits, at the first-boot volume, 0x58, which is -33 dB.
+    let codec = std::fs::read_to_string(out.join("codec.txt")).unwrap();
+    let gain: Vec<&str> = codec.lines().filter(|l| l.contains(" R02 ") || l.contains(" R03 ")).collect();
+    assert_eq!(gain.len(), 2, "{codec}");
+    assert!(gain[0].ends_with(" R02 0x058") && gain[1].ends_with(" R03 0x1d8"), "{gain:?}");
+
+    let pcm = samples(&std::fs::read(out.join("whole.wav")).unwrap());
+    let hp = std::fs::read(out.join("headphone.wav")).unwrap();
+    assert_eq!(&hp[50..54], b"data");
+    let hp: Vec<(f32, f32)> = hp[58..]
+        .chunks_exact(8)
+        .map(|f| (f32::from_le_bytes(f[0..4].try_into().unwrap()), f32::from_le_bytes(f[4..8].try_into().unwrap())))
+        .collect();
+    assert_eq!(hp.len(), pcm.len());
+    let scale = 10f32.powf(-33.0 / 20.0) / 32768.0;
+    let start = pcm.iter().position(|&f| f != (0, 0)).expect("the recording is silent");
+    for (&(l, r), &(hl, hr)) in pcm[start..].iter().zip(&hp[start..]) {
+        assert!((hl - l as f32 * scale).abs() < 1e-6 && (hr - r as f32 * scale).abs() < 1e-6);
+    }
 }

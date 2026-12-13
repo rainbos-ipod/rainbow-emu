@@ -21,6 +21,9 @@ pub struct Config {
     pub power: Power,
     /// What the drive reports in its IDENTIFY reply.
     pub disk_kind: DiskKind,
+    /// `sysinfo`'s `PolicyFlags`; bit 0 caps the volume as on EU players.
+    /// Without it the word is RAM's fill, whose bit 0 is set.
+    pub policy_flags: Option<u32>,
 }
 
 impl Default for Config {
@@ -39,6 +42,7 @@ impl Config {
             rtc_epoch: 1_767_225_600, // 2026-01-01 00:00:00 UTC
             power: Power::Battery,
             disk_kind: DiskKind::Hdd,
+            policy_flags: None,
         }
     }
 }
@@ -146,7 +150,7 @@ impl System {
             resume_past: None,
         };
         sys.board.eide.drive.kind = cfg.disk_kind;
-        crate::hle::boot(firmware, &mut sys.board, &mut sys.ctx, &mut sys.cpu, &mut sys.cop, cfg.board_rev)?;
+        crate::hle::boot(firmware, &mut sys.board, &mut sys.ctx, &mut sys.cpu, &mut sys.cop, cfg.board_rev, cfg.policy_flags)?;
         Ok(sys)
     }
 

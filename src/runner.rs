@@ -38,10 +38,11 @@ pub struct Runner<'a> {
     record: Option<Recording>,
 }
 
-/// A `record` in progress: its file name, where it starts in the I2S
+/// A `record` in progress: its file names, where it starts in the I2S
 /// recording, and whether it turned that recording on.
 struct Recording {
     name: String,
+    headphone: Option<String>,
     start: usize,
     started_it: bool,
 }
@@ -124,19 +125,25 @@ impl<'a> Runner<'a> {
         self.run_to(end, None).map(|_| ())
     }
 
-    /// Writes the recording in progress to its file and ends it.
+    /// Writes the recording in progress to its files and ends it.
     fn record_stop(&mut self) -> Result<(), String> {
         let r = self.record.take().ok_or("nothing is recording")?;
         let i2s = &mut self.sys.board.i2s;
         let frames = i2s.recording.as_ref().map_or(&[][..], |f| &f[r.start..]);
-        let path = self.out.join(&r.name);
         let n = frames.len();
-        let wav = crate::wav::encode(frames, crate::devices::i2s::SAMPLE_RATE as u32);
-        if r.started_it {
-            i2s.recording = None;
+        let mut files = vec![(r.name.clone(), crate::wav::encode(frames, crate::devices::i2s::SAMPLE_RATE as u32))];
+        if let Some(name) = &r.headphone {
+            files.push((name.clone(), i2s.headphone_wav(r.start).unwrap_or_default()));
         }
-        std::fs::write(&path, wav).map_err(|e| format!("{}: {e}", path.display()))?;
-        self.note(&format!("record-stop: {n} frames to {}", r.name));
+        if r.started_it {
+            i2s.stop_recording();
+        }
+        for (name, wav) in files {
+            let path = self.out.join(name);
+            std::fs::write(&path, wav).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        let names = [Some(&r.name), r.headphone.as_ref()].into_iter().flatten().cloned().collect::<Vec<_>>();
+        self.note(&format!("record-stop: {n} frames to {}", names.join(" and ")));
         Ok(())
     }
 
@@ -207,17 +214,24 @@ impl<'a> Runner<'a> {
                 std::fs::write(&path, crate::screenshot_png(self.sys)).map_err(|e| format!("{}: {e}", path.display()))?;
                 self.note(&format!("screenshot {name}"));
             }
-            Command::Record(name) => {
+            Command::Record { name, headphone } => {
                 if let Some(r) = &self.record {
                     return Err(format!("already recording to {}", r.name));
                 }
-                let i2s = &mut self.sys.board.i2s;
-                let started_it = i2s.recording.is_none();
-                let start = i2s.recording.get_or_insert_with(Vec::new).len();
-                self.record = Some(Recording { name: name.clone(), start, started_it });
-                self.note(&format!("record {name}"));
+                let (start, started_it) = self.sys.board.i2s.start_recording();
+                self.record = Some(Recording { name: name.clone(), headphone: headphone.clone(), start, started_it });
+                match headphone {
+                    Some(h) => self.note(&format!("record {name} {h}")),
+                    None => self.note(&format!("record {name}")),
+                }
             }
             Command::RecordStop => self.record_stop()?,
+            Command::CodecLog(name) => {
+                let path = self.out.join(name);
+                let log = self.sys.board.codec.borrow().log();
+                std::fs::write(&path, log).map_err(|e| format!("{}: {e}", path.display()))?;
+                self.note(&format!("codec-log {name}"));
+            }
             Command::ProbeDefine { name, addr, width } => {
                 self.probes.insert(name.clone(), Probe { addr: *addr, width: *width });
             }

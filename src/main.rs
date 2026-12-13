@@ -22,6 +22,8 @@ usage: rainbow-emu --firmware <file> [options]
   --model <model>        the iPod: 4g (the 4G mono) or mini2g (default 4g)
   --board <rev>          the board revision: 0x50013 or 0x50014 on the 4G mono
                          (default 0x50014), 0x7xxxx on the mini 2G (default 0x70000)
+  --policy-flags <n>     sysinfo's PolicyFlags word; bit 0 caps the volume as on EU
+                         players (default: left as RAM's fill, which has bit 0 set)
   --power <source>       battery, firewire or usb (default battery)
   --cycles-per-us <n>    instructions per virtual microsecond (default 80)
   --steps <n>            stop after n steps (default 300000000; no limit with --script)
@@ -36,6 +38,9 @@ usage: rainbow-emu --firmware <file> [options]
   --screenshot <file>    write the LCD to <file> as PNG at the end
   --wav <file>           write everything the I2S output played to <file> at the end,
                          as a 16-bit stereo WAV
+  --headphone-wav <file> write the same frames to <file> as the headphones got them,
+                         scaled by the codec's headphone gain, as a 32-bit float WAV
+  --codec-log <file>     write every codec register write to <file> at the end
   --quiet                do not report unimplemented accesses as they happen
 ";
 
@@ -57,6 +62,8 @@ struct Args {
     trace_limit: u64,
     screenshot: Option<String>,
     wav: Option<String>,
+    headphone_wav: Option<String>,
+    codec_log: Option<String>,
     quiet: bool,
 }
 
@@ -87,6 +94,8 @@ fn parse_args() -> Result<Args, String> {
         trace_limit: u64::MAX,
         screenshot: None,
         wav: None,
+        headphone_wav: None,
+        codec_log: None,
         quiet: false,
     };
     let mut model = Model::Mono4g;
@@ -113,6 +122,7 @@ fn parse_args() -> Result<Args, String> {
                 model = Model::parse(&v).ok_or(format!("unknown model {v}"))?;
             }
             "--board" => board_rev = Some(parse_num(&val()?)? as u32),
+            "--policy-flags" => a.cfg.policy_flags = Some(parse_num(&val()?)? as u32),
             "--cycles-per-us" => a.cfg.cycles_per_us = parse_num(&val()?)?.max(1),
             "--steps" => a.steps = Some(parse_num(&val()?)?),
             "--until" => a.until = Some(parse_num(&val()?)? as u32),
@@ -125,6 +135,8 @@ fn parse_args() -> Result<Args, String> {
             "--trace-limit" => a.trace_limit = parse_num(&val()?)?,
             "--screenshot" => a.screenshot = Some(val()?),
             "--wav" => a.wav = Some(val()?),
+            "--headphone-wav" => a.headphone_wav = Some(val()?),
+            "--codec-log" => a.codec_log = Some(val()?),
             "--quiet" => a.quiet = true,
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown option {other}")),
@@ -161,8 +173,8 @@ fn run(a: Args) -> Result<(), String> {
     };
     let mut sys = System::new(&a.cfg, &firmware, disk)?;
     sys.ctx.quiet = a.quiet;
-    if a.wav.is_some() {
-        sys.board.i2s.recording = Some(Vec::new());
+    if a.wav.is_some() || a.headphone_wav.is_some() {
+        sys.board.i2s.start_recording();
     }
     if let Some(path) = &a.trace {
         let f = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
@@ -221,6 +233,13 @@ fn run(a: Args) -> Result<(), String> {
     if let Some(path) = &a.wav {
         let wav = sys.board.i2s.recording_wav().expect("--wav records from reset");
         std::fs::write(path, wav).map_err(|e| format!("{path}: {e}"))?;
+    }
+    if let Some(path) = &a.headphone_wav {
+        let wav = sys.board.i2s.headphone_wav(0).expect("--headphone-wav records from reset");
+        std::fs::write(path, wav).map_err(|e| format!("{path}: {e}"))?;
+    }
+    if let Some(path) = &a.codec_log {
+        std::fs::write(path, sys.board.codec.borrow().log()).map_err(|e| format!("{path}: {e}"))?;
     }
 
     use rainbow_emu::ctx::Core;

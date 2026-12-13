@@ -1,4 +1,5 @@
-//! The I2C controller with the PCF50605 power manager and the WM8975 codec.
+//! The I2C controller with the PCF50605 power manager. The WM8975 codec on
+//! the same bus is in `wm8975.rs`.
 
 use crate::ctx::{Access, Ctx};
 use crate::devices::Dev;
@@ -107,6 +108,13 @@ impl Dev for I2c {
     }
 
     fn w32(&mut self, ctx: &mut Ctx, off: u32, val: u32) {
+        // 3.1.1 packs up to four bytes of a write into one word at 0x0c, the
+        // first in the low byte (0x1609a4 to 0x1609c8); its WM8975 writes
+        // depend on it.
+        if off == 0x0c {
+            self.data = val.to_le_bytes();
+            return;
+        }
         let val = val as u8;
         match off {
             0x00 => {
@@ -126,7 +134,6 @@ impl Dev for I2c {
                 self.txn.addr1_read = Some(val & 1 != 0);
                 self.txn.addr1 = Some(val >> 1);
             }
-            0x0c => self.data[0] = val,
             0x10 => self.data[1] = val,
             0x14 => self.data[2] = val,
             0x18 => self.data[3] = val,
@@ -315,22 +322,38 @@ impl I2cDevice for Pcf50605 {
     }
 }
 
-/// Wolfson WM8975 codec. Its registers are write-only; nothing is modelled.
-pub struct Wm8975;
-
-impl I2cDevice for Wm8975 {
-    fn name(&self) -> &'static str {
-        "wm8975"
-    }
-    fn read(&mut self, _: &mut Ctx) -> u8 {
-        0
-    }
-    fn write(&mut self, _: &mut Ctx, _: u8) {}
-}
-
 #[cfg(test)]
 mod tests {
-    use super::civil_from_days;
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Sink(Rc<RefCell<Vec<u8>>>);
+
+    impl I2cDevice for Sink {
+        fn name(&self) -> &'static str {
+            "sink"
+        }
+        fn read(&mut self, _: &mut Ctx) -> u8 {
+            0
+        }
+        fn write(&mut self, _: &mut Ctx, data: u8) {
+            self.0.borrow_mut().push(data);
+        }
+    }
+
+    #[test]
+    fn a_word_at_0x0c_carries_up_to_four_bytes_of_a_write() {
+        let got = Rc::new(RefCell::new(Vec::new()));
+        let mut i2c = I2c::new();
+        i2c.attach(0x1a, Box::new(Sink(got.clone())));
+        let mut ctx = Ctx::new(80);
+        // As 0x160478 writes R3 = 0x1d8: address, two bytes packed in one word, then go with a length of 2.
+        i2c.w32(&mut ctx, 0x04, 0x1a << 1);
+        i2c.w32(&mut ctx, 0x0c, 0xd807);
+        i2c.w32(&mut ctx, 0x00, 0x80 | 1 << 1);
+        assert_eq!(*got.borrow(), [0x07, 0xd8]);
+    }
 
     #[test]
     fn civil_dates() {

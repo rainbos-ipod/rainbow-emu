@@ -31,10 +31,15 @@ pub enum Command {
     RunUntil(u32),
     /// Save the LCD as a PNG in the output directory.
     Screenshot(String),
-    /// Start keeping what the I2S output plays, for a WAV in the output directory.
-    Record(String),
+    /// Start keeping what the I2S output plays, for a WAV in the output
+    /// directory, and with `headphone` a second WAV of what the headphones
+    /// got, scaled by the codec's headphone gain.
+    Record { name: String, headphone: Option<String> },
     /// Write the recording and stop keeping samples.
     RecordStop,
+    /// Write every codec register write since reset to a file in the output
+    /// directory.
+    CodecLog(String),
     /// Name a memory location.
     ProbeDefine { name: String, addr: u32, width: Width },
     /// Record a probe's value in the log now.
@@ -138,8 +143,15 @@ fn parse_line(src: &str) -> Result<Command, String> {
             Command::Screenshot(out_file("a screenshot", args[0])?)
         }
         "record" => {
+            if !(1..=2).contains(&args.len()) {
+                return Err("`record` needs 1 or 2 arguments".into());
+            }
+            let headphone = args.get(1).map(|a| out_file("a recording", a)).transpose()?;
+            Command::Record { name: out_file("a recording", args[0])?, headphone }
+        }
+        "codec-log" => {
             need(1)?;
-            Command::Record(out_file("a recording", args[0])?)
+            Command::CodecLog(out_file("a codec log", args[0])?)
         }
         "record-stop" => {
             need(0)?;
@@ -244,6 +256,8 @@ record tone.wav
 record-stop
 usb plug
 usb unplug
+record song.wav song-hp.wav
+codec-log codec.txt
 ";
         let s = parse(text).unwrap();
         let cmds: Vec<_> = s.iter().map(|l| (l.line, l.cmd.clone())).collect();
@@ -267,10 +281,12 @@ usb unplug
                 (16, Command::Gdb(9001)),
                 (17, Command::Button { button: Button::Menu, down: true }),
                 (18, Command::Button { button: Button::Play, down: false }),
-                (19, Command::Record("tone.wav".into())),
+                (19, Command::Record { name: "tone.wav".into(), headphone: None }),
                 (20, Command::RecordStop),
                 (21, Command::Usb(true)),
                 (22, Command::Usb(false)),
+                (23, Command::Record { name: "song.wav".into(), headphone: Some("song-hp.wav".into()) }),
+                (24, Command::CodecLog("codec.txt".into())),
             ]
         );
     }
@@ -282,6 +298,7 @@ usb unplug
         assert_eq!(parse("wait 10").unwrap_err(), "line 1: a duration needs a unit: us, ms or s");
         assert_eq!(parse("turn").unwrap_err(), "line 1: `turn` needs 1 to 3 arguments");
         assert_eq!(parse("turn 8 0").unwrap_err(), "line 1: not a count of positions: 0");
+        assert_eq!(parse("record a b c").unwrap_err(), "line 1: `record` needs 1 or 2 arguments");
     }
 
     #[test]
@@ -289,5 +306,7 @@ usb unplug
         assert!(parse("screenshot ../x.png").is_err());
         assert!(parse("screenshot /tmp/x.png").is_err());
         assert!(parse("record ../x.wav").is_err());
+        assert!(parse("record x.wav ../y.wav").is_err());
+        assert!(parse("codec-log /tmp/codec.txt").is_err());
     }
 }

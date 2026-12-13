@@ -131,5 +131,12 @@ fn stock_mini_2g_firmware_plays_a_tone_that_the_i2s_output_records() {
     let rising = left.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
     assert_eq!(rising, 396, "rising zero crossings in 396 cycles");
     assert_eq!(left.iter().map(|v| v.abs()).max().unwrap(), 16_384);
+    // 1.4.1 mutes the WM8711's headphones at boot, writing R2 with both channels' bit, and sets the first-boot
+    // volume, 0x58 (-33 dB), to both as the song starts.
+    let codec = p.sys.board.codec.borrow();
+    let gain: Vec<(u8, u16)> = codec.writes.iter().filter(|w| w.register == 2 || w.register == 3).map(|w| (w.register, w.value)).collect();
+    assert_eq!(gain, [(2, 0x180), (2, 0x1d8)]);
+    assert_eq!(codec.headphone(), 0x0058_0058);
+    drop(codec);
     assert_eq!(p.sys.ctx.unimplemented_accesses().count(), 0);
 }

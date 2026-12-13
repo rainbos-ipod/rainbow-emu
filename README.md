@@ -82,6 +82,7 @@ new file instead. A 3.1.1 disk with music on it needs an iTunes database; the Ra
 |---|---|
 | `--model 4g\|mini2g` | Which iPod (default `4g`, the 4G mono); see [The mini 2G](#the-mini-2g) |
 | `--board 0x50013\|0x50014` | The board revision the boot loader reports (default `0x50014`; `0x70000` with `--model mini2g`) |
+| `--policy-flags <n>` | The `PolicyFlags` word at `sysinfo + 0x138`, which 3.1.1 reads at `0x799e8`: bit 0 caps the volume at 216 of 256, as on players sold in the EU. Without it the word is RAM's fill, `0x2d2d2d2d`, so 3.1.1 runs as an EU player; `--policy-flags 0` runs it as most players |
 | `--power battery\|firewire\|usb` | What the firmware sees on the power pins (default `battery`). On FireWire or USB power, 3.1.1 left alone for about a minute of virtual time shows the full-screen "Charging" battery. `usb` is a charger; to plug into a computer, see [USB](#usb) |
 | `--disk-kind hdd\|flash` | What the drive reports in IDENTIFY. `hdd` is the stock Toshiba MK2004GAL (rotation rate not reported); `flash` is an iFlash SD adapter (non-rotating). Both report the same geometry and capacity |
 | `--steps <n>`, `--until <addr>` | Where the run stops |
@@ -120,8 +121,9 @@ A script has one command per line, and `#` starts a comment. Every command runs 
 | `usb plug\|unplug` | Plugs the player into a computer's USB port, or unplugs it; see [USB](#usb) |
 | `run-until <addr>` | Runs until either core is about to execute at `<addr>` |
 | `screenshot <name>` | Saves the LCD as a PNG in the output directory |
-| `record <name>` | Starts recording what the I2S output plays, for a WAV in the output directory |
+| `record <name> [<headphone name>]` | Starts recording what the I2S output plays, for a WAV in the output directory; with a second name, also what the headphones get (see [Recording the audio output](#recording-the-audio-output)) |
 | `record-stop` | Writes the recording to its WAV and stops it. A recording still going when the script ends is written then |
+| `codec-log <name>` | Writes every codec register write since reset to a file in the output directory |
 | `probe-define <name> <addr> w8\|w16\|w32` | Names a memory location |
 | `probe <name>` | Writes the probe's value to `run.log` |
 | `probe-at <addr> <name>` | From here on, writes the probe's value each time `<addr>` is about to execute |
@@ -179,6 +181,29 @@ rainbow-emu --firmware Firmware-4.3.1.1 --disk tone441.img --board 0x50013 \
 
 Stock 3.1.1 plays testlib's 1-second WAV tracks sample for sample, but stops each 1,152 frames short of its end
 and plays about 2,000 to 4,000 frames of silence between tracks.
+
+The recording is taken at the FIFO, before the codec, so it does not change with the volume: 3.1.1 sets the volume
+as the codec's analog headphone gain. The headphone recording shows it. `--headphone-wav <file>`, or a second name
+after `record`, writes the same frames as a 32-bit float stereo WAV, each sample as a fraction of full scale times
+the headphone gain it played at: 1.0 is full scale at 0 dB, and the codec's top, +6 dB, makes it 2.0. Both codecs
+keep the gain in R2 for the left and R3 for the right (`LOUT1VOL` and `ROUT1VOL` on the 4G mono's WM8975, `LHPVOL`
+and `RHPVOL` on the mini 2G's WM8711), bits 0 to 6, in 1 dB steps with `0x79` at 0 dB and mute below `0x30`, as
+Wolfson's register descriptions give them. They differ in bit 8. On the WM8975 it is the update bit: a write without
+it waits in the codec's latch, and one with it sets both channels. On the WM8711 every write applies at once, and bit
+8, `LRHPBOTH` or `RLHPBOTH`, writes the same gain to the other channel too. Either codec starts at 0 dB and R15
+resets it there. A change takes effect from the next frame the FIFO plays: the zero-cross bit, bit 7, is not
+modelled, nor is anything else about the codec's analog side, such as its power, its tone controls or the line out.
+
+`--codec-log <file>`, or a script's `codec-log <name>`, writes every codec register write since reset, one a line:
+the virtual time in microseconds, the register and the 9-bit value.
+
+```text
+13604490 R02 0x058
+13604494 R03 0x1d8
+```
+
+Stock 3.1.1 first writes the headphone gain when a song starts to play: the left, then the right with the update
+and zero-cross bits. At the first-boot volume that is `0x58`, -33 dB.
 
 ## USB
 
@@ -282,7 +307,8 @@ RAINBOW_FIRMWARE=Firmware-4.3.1.1 RAINBOW_LIBRARY=lib100-audio.img RAINBOW_TONE_
   screen is saved under `target/tmp/menu`.
 - `tests/wav.rs` (firmware, tone library) runs `scripts/tone.txt` twice with `--wav`, checks that both runs wrote
   identical files, and that the first track is 441 Hz in both channels with a peak of 16,384 (-6.02 dBFS, the
-  level testlib writes).
+  level testlib writes). A third run checks the codec log's headphone gain writes and that the headphone
+  recording is the tone at that gain.
 - `tests/mini.rs` (mini 2G firmware) boots 1.4.1 to its Language menu, checks that screenshots are 138 by 110,
   presses Select to the main menu, turns to Settings, opens it and goes back with Menu, checking the highlighted
   row and the hashes of four screens, saved under `target/tmp/mini`. With the tone library too, it plays the first
@@ -303,8 +329,9 @@ target/release/rainbow-emu --model mini2g --firmware Firmware-7.2.6.1 --until-sc
 ```
 
 On a blank disk 1.4.1 draws the first-boot Language menu after 60,645,376 steps, 2.8 s of virtual time. Select
-then opens the main menu, titled "iPod mini". Scripts, the wheel, disks made with testlib, `--wav` and GDB work as
-on the 4G mono. The mini differs from the 4G mono in:
+then opens the main menu, titled "iPod mini". Scripts, the wheel, disks made with testlib, `--wav`, the headphone
+recording, the codec log and GDB work as on the 4G mono. 1.4.1 mutes the headphones at boot and writes the volume to
+R2 alone with bit 8 set, for both channels. The mini differs from the 4G mono in:
 
 | | 4G mono | mini 2G |
 |---|---|---|
@@ -312,7 +339,7 @@ on the 4G mono. The mini differs from the 4G mono in:
 | Fast RAM | 96 KiB | 128 KiB |
 | `'IsyS'` tag | `0x40017f18` | `0x4001ff18`: RetailOS looks there when the chip ID's second digit is `2` |
 | Board revision | `0x5xxxx` | `0x7xxxx`: 1.4.1 asks for a reset otherwise |
-| Codec on I2C `0x1a` | WM8975 | WM8711 (Rockbox's `ipodmini2g.h`), keeping only what is written |
+| Codec on I2C `0x1a` | WM8975 | WM8711 (Rockbox's `ipodmini2g.h`), keeping what is written and modelling the headphone gain |
 | Screenshots | 168 by 128 | 138 by 110 |
 
 The PP5022's bits 22 and 30 of `0x7000003c` are a handshake: 1.4.1's reset path sets bit 22 and waits for bit 30
@@ -335,7 +362,7 @@ shows rows 0 to 109 of the controller and the 138 columns 1.4.1 draws in.
 | GPIO and its masked-write mirrors | `0x6000d000`, `0x6000d800` | Hold on A5; charging on B0, FireWire power on C2, USB power on D3 |
 | PP controller | `0x70000000` | Chip ID `PP5020D`, or `PP5022C` on the mini 2G |
 | Mono LCD bridge and HD66753 | `0x70003000` | |
-| I2C with PCF50605 and WM8975 (WM8711 on the mini 2G) | `0x7000c000` | The PCF50605's clock starts at 2026-01-01 00:00 UTC |
+| I2C with PCF50605 and WM8975 (WM8711 on the mini 2G) | `0x7000c000` | The PCF50605's clock starts at 2026-01-01 00:00 UTC. A word written at `0x0c` carries up to four bytes, as RetailOS packs them. Of either codec only the headphone gain is modelled; every register write is logged |
 | Click wheel controller | `0x7000c100` | Five buttons, 96 wheel positions, Hold. Always touched, as in clicky |
 | IDE controller and drive | `0xc3000000` | PIO and the controller's DMA engine. As ATA has it, no interrupt before a write's first block, none in a DMA write until it ends, and none after a PIO read's last block. Written sectors are tracked for write-back |
 | APB DMA | `0x6000a000` | Four channels, flow control on request lines, end-of-block interrupt on line 26. Double buffering is not modelled |
