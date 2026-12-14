@@ -1,6 +1,8 @@
 //! What the tests that run Apple's firmware need from the environment. rainbow-emu
 //! never bundles Apple's firmware or a disk image, so each such test reads the
 //! paths from variables and, without them, skips and names the ones missing.
+//! With RAINBOW_REQUIRE_INPUTS=1 a missing input fails the test instead, so a run
+//! that should cover every model cannot pass with some of them unrun.
 
 #![allow(dead_code)]
 
@@ -46,16 +48,39 @@ pub const LIBRARY: Input =
 pub const TONE_LIBRARY: Input =
     Input { var: "RAINBOW_TONE_LIBRARY", what: "a disk image made with `testlib --tracks 100 --tone 441`" };
 
-/// The value of each input's variable, or `None` after printing which are missing.
+/// Set to 1 to make a missing input fail the test rather than skip it.
+pub const REQUIRE_INPUTS: &str = "RAINBOW_REQUIRE_INPUTS";
+
+/// Whether RAINBOW_REQUIRE_INPUTS asks for every input to be present.
+pub fn inputs_required() -> bool {
+    std::env::var(REQUIRE_INPUTS).is_ok_and(|v| v == "1")
+}
+
+/// Skips the test with `reason`, or fails it with `reason` under RAINBOW_REQUIRE_INPUTS=1.
+/// The skip line goes straight to stderr, past the test harness's capture, so a
+/// passing run still shows what it did not cover.
+pub fn skip(reason: &str) {
+    if inputs_required() {
+        panic!("{reason} ({REQUIRE_INPUTS}=1 makes a missing input fail)");
+    }
+    use std::io::Write;
+    let test = std::thread::current().name().unwrap_or("a test").to_owned();
+    let _ = std::io::stderr().write_all(format!("SKIPPED: {test} {reason}\n").as_bytes());
+}
+
+/// The value of each input's variable, or `None` after reporting which are missing.
+/// Under RAINBOW_REQUIRE_INPUTS=1 a missing variable fails the test and names it.
 pub fn inputs<const N: usize>(needed: [Input; N]) -> Option<[String; N]> {
     let values = needed.each_ref().map(|i| std::env::var(i.var).ok());
     if values.iter().all(Option::is_some) {
         return Some(values.map(Option::unwrap));
     }
-    for (i, v) in needed.iter().zip(&values) {
-        if v.is_none() {
-            eprintln!("skipped: set {} to {}", i.var, i.what);
-        }
-    }
+    let missing: Vec<String> = needed
+        .iter()
+        .zip(&values)
+        .filter(|(_, v)| v.is_none())
+        .map(|(i, _)| format!("{} ({})", i.var, i.what))
+        .collect();
+    skip(&format!("needs {}", missing.join(" and ")));
     None
 }

@@ -78,7 +78,7 @@ fn fsck_file_count(image: &Path) -> usize {
 fn stock_firmware_browses_a_library_plays_a_track_and_writes_back_a_clean_volume() {
     let Some([fw, lib]) = common::inputs([common::FIRMWARE, common::LIBRARY]) else { return };
     if Command::new("fsck_msdos").arg("-h").output().is_err() {
-        eprintln!("skipped: needs fsck_msdos, which macOS has, to check the volume");
+        common::skip("needs fsck_msdos, which macOS has, to check the volume");
         return;
     }
     let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
