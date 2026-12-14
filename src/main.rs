@@ -270,7 +270,7 @@ fn run(a: Args) -> Result<(), String> {
     }
 
     if let Some(path) = &a.wav {
-        let wav = sys.board.i2s.recording_wav().expect("--wav records from reset");
+        let wav = sys.board.i2s.recording_wav(0).expect("--wav records from reset");
         std::fs::write(path, wav).map_err(|e| format!("{path}: {e}"))?;
     }
     if let Some(path) = &a.headphone_wav {

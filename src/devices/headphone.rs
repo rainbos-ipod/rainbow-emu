@@ -5,7 +5,8 @@
 //! resets the codec, both gains to `0x79`. How a write reaches the gain
 //! differs by chip and is in each chip's module. A change applies from the
 //! next frame the FIFO plays: the zero-cross bit, bit 7, is not modelled.
-//! Every register write is logged here too.
+//! Every register write is logged here too, and the sample rate a codec
+//! has been set to, which the I2S output drains at.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -18,6 +19,8 @@ pub const GAIN_0DB: u16 = 0x79;
 /// The lowest gain that is not mute, -73 dB.
 pub const GAIN_MIN: u16 = 0x30;
 pub const GAIN_BITS: u16 = 0x7f;
+/// The rate the I2S output plays at until a codec model sets another.
+pub const DEFAULT_RATE: u32 = 44_100;
 
 /// One register write, at a time in microseconds of virtual time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,12 +35,13 @@ pub struct Write {
 #[derive(Debug, Clone)]
 pub struct Headphone {
     applied: [u16; 2],
+    rate: u32,
     pub writes: Vec<Write>,
 }
 
 impl Default for Headphone {
     fn default() -> Headphone {
-        Headphone { applied: [GAIN_0DB; 2], writes: Vec::new() }
+        Headphone { applied: [GAIN_0DB; 2], rate: DEFAULT_RATE, writes: Vec::new() }
     }
 }
 
@@ -51,8 +55,19 @@ impl Headphone {
         self.applied = [left & GAIN_BITS, right & GAIN_BITS];
     }
 
+    /// A codec reset: both gains back to 0 dB and the rate to the default.
     pub fn reset(&mut self) {
         self.applied = [GAIN_0DB; 2];
+        self.rate = DEFAULT_RATE;
+    }
+
+    /// The sample rate in hertz the codec's DAC is set to.
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
+    pub fn set_rate(&mut self, hz: u32) {
+        self.rate = hz;
     }
 
     /// The gains in play, left in the low half and right in the high half.

@@ -1,9 +1,10 @@
 //! Boots the 4G Color's stock 1.2.1 on a blank disk to its Language menu and its main menu, and checks that the
 //! wheel and buttons move through the menus and that screenshots are 220 by 176 in colour; then plays a tone
-//! library's first song and checks what the I2S output recorded. Apple's firmware is not in this repository, so the
-//! tests run only with RAINBOW_COLOR_FIRMWARE set to your own copy of Firmware-11.4.2.1, and the second also needs
-//! RAINBOW_TONE_LIBRARY, a testlib image made with `--tracks 100 --tone 441`. Each screen is saved under
-//! target/tmp/color.
+//! library's first song and checks what the I2S output recorded, and plays the same library with every song made
+//! a 22.05 kHz WAV and checks the first song plays for as long as it lasts. Apple's firmware is not in this
+//! repository, so the tests run only with RAINBOW_COLOR_FIRMWARE set to your own copy of Firmware-11.4.2.1, and the
+//! tone tests also need RAINBOW_TONE_LIBRARY, a testlib image made with `--tracks 100 --tone 441`. Each screen is
+//! saved under target/tmp/color.
 
 mod common;
 
@@ -145,5 +146,71 @@ fn stock_4g_color_firmware_plays_a_tone_that_the_i2s_output_records() {
     let rising = left.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
     assert_eq!(rising, 396, "rising zero crossings in 396 cycles");
     assert_eq!(left.iter().map(|v| v.abs()).max().unwrap(), 16_384);
+    only_known_gaps(&p.sys);
+}
+
+/// Makes every song's WAV on `disk` a 22.05 kHz one of 1 s, as the library says it is: the rate in its header and
+/// the data cut to its first 22,050 frames, which keep their 441-cycle sine. Returns how many it changed.
+fn wavs_at_22_khz(disk: &mut [u8]) -> usize {
+    let mut n = 0;
+    let mut i = 0;
+    while i + 44 <= disk.len() {
+        let h = &mut disk[i..i + 44];
+        if &h[..4] == b"RIFF" && &h[8..16] == b"WAVEfmt " && h[24..28] == 44_100u32.to_le_bytes() {
+            h[4..8].copy_from_slice(&(36 + 88_200u32).to_le_bytes());
+            h[24..28].copy_from_slice(&22_050u32.to_le_bytes());
+            h[28..32].copy_from_slice(&88_200u32.to_le_bytes());
+            h[40..44].copy_from_slice(&88_200u32.to_le_bytes());
+            n += 1;
+        }
+        i += 512;
+    }
+    n
+}
+
+/// 1.2.1 sends a 22.05 kHz file to the I2S as it is and sets the codec's R8 to 22.05 kHz (ticket 0264). The first
+/// song, 22,050 frames, must play for its own second, not half of it, and its WAV must say 22.05 kHz.
+#[test]
+fn stock_4g_color_firmware_plays_a_22_khz_song_for_its_own_length() {
+    let Some([fw, lib]) = common::inputs([common::COLOR_FIRMWARE, common::TONE_LIBRARY]) else { return };
+    let shots = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("color-22khz");
+    std::fs::create_dir_all(&shots).unwrap();
+    let mut disk = std::fs::read(lib).unwrap();
+    assert_eq!(wavs_at_22_khz(&mut disk), 100);
+    let mut p = Player { sys: boot(&fw, disk), shots, n: 0 };
+
+    p.wait_ms(12_000);
+    p.press(Button::Select);
+    p.press(Button::Select);
+    p.turn(14);
+    p.turn(5);
+    assert_eq!(p.highlighted_row(), Some(3), "Songs");
+    p.press(Button::Select);
+    p.sys.board.i2s.recording = Some(Vec::new());
+    // Press Select and note, every 10 ms of virtual time, how many frames have played.
+    let mut played = Vec::new();
+    for step in 0..250 {
+        p.sys.board.set_button(Button::Select, step < 10);
+        p.wait_ms(10);
+        played.push((p.sys.ctx.now_us(), p.sys.board.i2s.recording.as_ref().unwrap().len()));
+    }
+    p.screen("now-playing");
+
+    let words = p.sys.board.i2s.recording.as_ref().unwrap();
+    let start = words.iter().position(|&w| w != 0).expect("the recording is silent");
+    // The first song is its tone up to the first silence between songs; the WAV early stop drops a few hundred frames.
+    let len = words[start..].windows(64).position(|w| w.iter().all(|&f| f == 0)).expect("the first song never ends");
+    assert!((21_000..=22_050).contains(&len), "the first song is {len} frames");
+    let left: Vec<i32> = words[start..start + 20_000].iter().map(|&w| w as i16 as i32).collect();
+    assert_eq!(left.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count(), 200, "100 frames a cycle, as in the file");
+
+    // When the song's first and last frames played, to 10 ms.
+    let at = |frame: usize| played.iter().find(|&&(_, n)| n > frame).expect("the song is still playing").0;
+    let us = at(start + len - 1) - at(start);
+    let expected = len as u64 * 1_000_000 / 22_050;
+    assert!(us.abs_diff(expected) <= 20_000, "{len} frames played in {us} us, not {expected}");
+    assert_eq!(p.sys.board.i2s.recording_rate(start), 22_050);
+    let wav = p.sys.board.i2s.recording_wav(start).unwrap();
+    assert_eq!(wav[24..28], 22_050u32.to_le_bytes());
     only_known_gaps(&p.sys);
 }

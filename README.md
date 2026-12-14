@@ -175,9 +175,10 @@ run.
 
 The file holds exactly the samples the firmware wrote into the FIFO and the FIFO played, in order: nothing is
 added for an underrun or for time the output is off, and nothing is dropped except a sample written to a full
-FIFO, which clicky drops too. The header's rate is 44,100 Hz, the rate the FIFO plays at; the WM8975's rate
-registers are not modelled. Each FIFO word is one frame in the packed 16-bit format 3.1.1 selects, low half left
-and high half right. At the first-boot volume, samples arrive exactly as the track holds them.
+FIFO, which clicky drops too. The FIFO plays at the rate the codec is set to, 44,100 Hz unless the WM8975's R8 sets
+another (see below), and the header's rate is the one most of the file's frames played at; frames that played at
+another rate play too fast or too slow in it. Each FIFO word is one frame in the packed 16-bit format 3.1.1 selects,
+low half left and high half right. At the first-boot volume, samples arrive exactly as the track holds them.
 
 ```sh
 testlib --tracks 100 --tone 441 --out tone441.img
@@ -202,6 +203,12 @@ modelled, nor is anything else about the codec's analog side, such as its power,
 
 `--codec-log <file>`, or a script's `codec-log <name>`, writes every codec register write since reset, one a line:
 the virtual time in microseconds, the register and the 9-bit value.
+
+On the WM8975 the sample rate is modelled too: R8's values in USB mode from a 24 MHz clock halved, which Rockbox's
+`wm8975.h` names `WM8975_USB24_*`, set the rate the FIFO plays at, from 8 kHz to 96 kHz; another value leaves it, and
+R15 sets it back to 44.1 kHz. 3.1.1 converts every file to 44.1 kHz and writes only `0x63`, 44.1 kHz. 1.2.1 on the
+4G Color sends a 22.05 kHz file to the FIFO as it is and writes `0x77`, 22.05 kHz, so the file plays for its own
+length (ticket 0264). The other codecs' rates are not modelled; their FIFOs play at 44.1 kHz.
 
 ```text
 13604490 R02 0x058
@@ -326,7 +333,8 @@ RAINBOW_FIRMWARE=Firmware-4.3.1.1 RAINBOW_LIBRARY=lib100-audio.img RAINBOW_TONE_
 - `tests/color.rs` (4G Color firmware) boots 1.2.1 to its Language menu, checks that screenshots are 220 by 176
   in colour, presses Select to the main menu, turns to Extras, opens it and goes back with Menu, checking the blue
   highlighted row and the hashes of four screens, saved under `target/tmp/color`. With the tone library too, it
-  plays the first song and checks the I2S recording as `tests/wav.rs` does.
+  plays the first song and checks the I2S recording as `tests/wav.rs` does, then plays the library again with every
+  song's WAV made 1 s at 22.05 kHz and checks that the first song plays for its own second and records at 22.05 kHz.
 - `tests/video.rs` (5.5G firmware, 5G firmware) boots 1.3 on each board on a blank disk in its block size to the
   Language menu, checks that the BCM2722's program was started, that 1.3 made two surfaces and showed one, and that
   screenshots are 320 by 240 in colour, then presses Select to the main menu, turns to Extras, opens it and goes
@@ -594,12 +602,12 @@ string, revision and clock values need a player.
 | PP controller | `0x70000000` | Chip ID `PP5020D`, or `PP5022C` on the mini 2G and the Video |
 | Mono LCD bridge and HD66753 | `0x70003000` | |
 | Colour LCD bridge and its controller | `0x70008a00` | 4G Color only: the port, the block registers and the block data port fed by APB DMA on request line 11; type 0 window registers |
-| I2C with PCF50605 and WM8975 (WM8711 on the mini 2G, WM8758 on the Video) | `0x7000c000` | The PCF50605's clock starts at 2026-01-01 00:00 UTC. A word written at `0x0c` carries up to four bytes, as RetailOS packs them. Of either codec only the headphone gain is modelled; every register write is logged |
+| I2C with PCF50605 and WM8975 (WM8711 on the mini 2G, WM8758 on the Video) | `0x7000c000` | The PCF50605's clock starts at 2026-01-01 00:00 UTC. A word written at `0x0c` carries up to four bytes, as RetailOS packs them. Of either codec only the headphone gain, and the WM8975's sample rate, is modelled; every register write is logged |
 | Click wheel controller | `0x7000c100` | Five buttons, 96 wheel positions, Hold. Always touched, as in clicky |
 | Video block at `0x7000c300` | `0x7000c300` | The Video only: keeps what is written; see [The Video](#the-video) |
 | IDE controller and drive | `0xc3000000` | PIO and the controller's DMA engine. As ATA has it, no interrupt before a write's first block, none in a DMA write until it ends, and none after a PIO read's last block. Written sectors are tracked for write-back |
 | APB DMA | `0x6000a000` | Four channels, flow control on request lines, end-of-block interrupt on line 26. Double buffering is not modelled. Request line 11 is the 4G Color's LCD bridge; on the other models it reads as asserted, as in clicky |
-| I2S output | `0x70002800` | A 16-slot FIFO that plays one frame per 1/44,100 s of virtual time and requests DMA |
+| I2S output | `0x70002800` | A 16-slot FIFO that plays one frame a sample period of virtual time, at the WM8975's rate (44.1 kHz by default), and requests DMA |
 | FireWire | `0xc6000000` | Registers only |
 | USB controller | `0xc5000000` | VBUS, a bus reset and a computer's enumeration on endpoint 0. USB interrupt on line 20 |
 | AHB DMA | `0x60008000` | On the Video, four channels from RAM to a fixed peripheral address and back, interrupt on line 27; elsewhere registers that keep what is written |

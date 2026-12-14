@@ -3,12 +3,37 @@
 //! `headphone` state: a write to R2 or R3 without bit 8, the update bit,
 //! only stores its channel's gain in a latch; one with it sets both
 //! channels from the latch.
+//!
+//! R8, the sample rate control, sets the rate the I2S output plays at. Bit 0
+//! is USB mode, bits 1 to 5 the rate code and bit 6 halves the master clock;
+//! 1.2.1 on the 4G Color writes the values Rockbox's `wm8975.h` names
+//! `WM8975_USB24_*` (R): USB mode from a 24 MHz clock halved, as `RATES`
+//! lists them. It writes 0x63, 44.1 kHz, and 0x77 for 22.05 kHz audio, which
+//! it sends to the I2S unconverted (V, ticket 0264). A value not in the list
+//! leaves the rate as it was.
 
 use crate::ctx::{Access, Ctx};
 use crate::devices::headphone::{self, Shared, TwoBytes, GAIN_0DB, LEFT, RESET, RIGHT};
 use crate::devices::i2c::I2cDevice;
 
 const UPDATE: u16 = 0x100;
+const SAMPLE_RATE: u8 = 0x08;
+
+/// R8's values in USB mode with the clock halved, bits 0 to 6, and the rate
+/// each sets for both ADC and DAC.
+const RATES: [(u16, u32); 11] = [
+    (0x4d, 8_000),
+    (0x73, 11_025),
+    (0x51, 12_000),
+    (0x55, 16_000),
+    (0x77, 22_050),
+    (0x79, 24_000),
+    (0x59, 32_000),
+    (0x63, 44_100),
+    (0x41, 48_000),
+    (0x7f, 88_200),
+    (0x5d, 96_000),
+];
 
 pub struct Wm8975 {
     headphone: Shared,
@@ -35,6 +60,11 @@ impl Wm8975 {
             RESET => {
                 self.latch = [GAIN_0DB; 2];
                 h.reset();
+            }
+            SAMPLE_RATE => {
+                if let Some(&(_, hz)) = RATES.iter().find(|&&(v, _)| v == value & 0x7f) {
+                    h.set_rate(hz);
+                }
             }
             _ => {}
         }
@@ -102,5 +132,23 @@ mod tests {
         send(&mut dev, &mut ctx, LEFT, 0x150);
         assert_eq!(h.borrow().headphone(), 0x0079_0050);
         assert_eq!(h.borrow().writes.len(), 4);
+    }
+
+    #[test]
+    fn r8_sets_the_sample_rate_as_1_2_1_writes_it_and_reset_restores_44_1_khz() {
+        let h = Shared::default();
+        let mut dev = Wm8975::new(h.clone());
+        let mut ctx = Ctx::new(80);
+        assert_eq!(h.borrow().rate(), 44_100);
+        send(&mut dev, &mut ctx, SAMPLE_RATE, 0x077);
+        assert_eq!(h.borrow().rate(), 22_050);
+        // A value outside the table leaves the rate.
+        send(&mut dev, &mut ctx, SAMPLE_RATE, 0x000);
+        assert_eq!(h.borrow().rate(), 22_050);
+        send(&mut dev, &mut ctx, SAMPLE_RATE, 0x063);
+        assert_eq!(h.borrow().rate(), 44_100);
+        send(&mut dev, &mut ctx, SAMPLE_RATE, 0x041);
+        send(&mut dev, &mut ctx, RESET, 0);
+        assert_eq!(h.borrow().rate(), 44_100);
     }
 }

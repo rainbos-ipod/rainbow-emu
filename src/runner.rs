@@ -129,9 +129,9 @@ impl<'a> Runner<'a> {
     fn record_stop(&mut self) -> Result<(), String> {
         let r = self.record.take().ok_or("nothing is recording")?;
         let i2s = &mut self.sys.board.i2s;
-        let frames = i2s.recording.as_ref().map_or(&[][..], |f| &f[r.start..]);
-        let n = frames.len();
-        let mut files = vec![(r.name.clone(), crate::wav::encode(frames, crate::devices::i2s::SAMPLE_RATE as u32))];
+        let n = i2s.recording.as_ref().map_or(0, |f| f.len() - r.start);
+        let wav = i2s.recording_wav(r.start).unwrap_or_else(|| crate::wav::encode(&[], i2s.recording_rate(0)));
+        let mut files = vec![(r.name.clone(), wav)];
         if let Some(name) = &r.headphone {
             files.push((name.clone(), i2s.headphone_wav(r.start).unwrap_or_default()));
         }
