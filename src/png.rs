@@ -31,9 +31,18 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 
 /// Encodes `pixels` (row-major, one byte per pixel) as a PNG file.
 pub fn encode_grey(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
-    assert_eq!(pixels.len(), width * height);
-    let mut raw = Vec::with_capacity((width + 1) * height);
-    for row in pixels.chunks_exact(width) {
+    encode(width, height, 1, pixels)
+}
+
+/// Encodes `pixels` (row-major, three bytes per pixel, red first) as a PNG file.
+pub fn encode_rgb(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
+    encode(width, height, 3, pixels)
+}
+
+fn encode(width: usize, height: usize, channels: usize, pixels: &[u8]) -> Vec<u8> {
+    assert_eq!(pixels.len(), width * height * channels);
+    let mut raw = Vec::with_capacity((width * channels + 1) * height);
+    for row in pixels.chunks_exact(width * channels) {
         raw.push(0);
         raw.extend_from_slice(row);
     }
@@ -55,7 +64,7 @@ pub fn encode_grey(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
     let mut ihdr = Vec::new();
     ihdr.extend_from_slice(&(width as u32).to_be_bytes());
     ihdr.extend_from_slice(&(height as u32).to_be_bytes());
-    ihdr.extend_from_slice(&[8, 0, 0, 0, 0]);
+    ihdr.extend_from_slice(&[8, if channels == 3 { 2 } else { 0 }, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &ihdr);
     chunk(&mut out, b"IDAT", &z);
     chunk(&mut out, b"IEND", &[]);

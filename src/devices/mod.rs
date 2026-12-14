@@ -13,6 +13,7 @@ pub mod i2s;
 pub mod ide;
 pub mod intcon;
 pub mod lcd;
+pub mod lcd_color;
 pub mod memcon;
 pub mod misc;
 pub mod opto;

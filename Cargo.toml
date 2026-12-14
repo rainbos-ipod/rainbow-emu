@@ -2,7 +2,7 @@
 name = "rainbow-emu"
 version = "0.1.0"
 edition = "2021"
-description = "A deterministic emulator for the iPod 4th generation (mono) and mini 2nd generation, with clicky as the reference"
+description = "A deterministic emulator for the iPod 4th generation (mono and Color) and mini 2nd generation, with clicky as the reference"
 license = "GPL-3.0-only"
 publish = false
 

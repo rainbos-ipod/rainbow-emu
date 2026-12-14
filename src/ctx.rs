@@ -30,9 +30,11 @@ pub enum Event {
     WakeCpu = 2,
     WakeCop = 3,
     Usb = 4,
+    /// The 4G Color's LCD controller changes its frame signal.
+    LcdFrame = 5,
 }
 
-pub const EVENT_COUNT: usize = 5;
+pub const EVENT_COUNT: usize = 6;
 pub const NEVER: u64 = u64::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

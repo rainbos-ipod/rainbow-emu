@@ -28,6 +28,8 @@ const APB_SEQ_RESET: u32 = 0x2001_0000;
 
 /// Request line 2 is the I2S output FIFO.
 pub const REQ_IIS: u32 = 2;
+/// Request line 11 is the 4G Color's LCD bridge (LCD2).
+pub const REQ_LCD: u32 = 11;
 /// Request lines that read as asserted when no device drives them: LCD2, 4,
 /// 3 and IIS, as clicky's defaults.
 const REQ_DEFAULT: u32 = 1 << 11 | 1 << 4 | 1 << 3 | 1 << REQ_IIS;
@@ -127,6 +129,9 @@ pub struct ApbDma {
     command: u32,
     /// The I2S output FIFO's request line, as the board last set it.
     pub i2s_request: bool,
+    /// The 4G Color's LCD bridge's request line, as the board last set it.
+    /// `None` on the other models, where the line reads as asserted.
+    pub lcd_request: Option<bool>,
     channels: [Channel; 4],
     pub irq: bool,
 }
@@ -136,6 +141,7 @@ impl ApbDma {
         ApbDma {
             command: 0,
             i2s_request: false,
+            lcd_request: None,
             channels: [Channel::new(); 4],
             irq: false,
         }
@@ -146,7 +152,11 @@ impl ApbDma {
     }
 
     fn requests(&self) -> u32 {
-        (REQ_DEFAULT & !(1 << REQ_IIS)) | (self.i2s_request as u32) << REQ_IIS
+        let mut req = (REQ_DEFAULT & !(1 << REQ_IIS)) | (self.i2s_request as u32) << REQ_IIS;
+        if let Some(lcd) = self.lcd_request {
+            req = (req & !(1 << REQ_LCD)) | (lcd as u32) << REQ_LCD;
+        }
+        req
     }
 
     /// The next word to move, from the first channel that can move one.

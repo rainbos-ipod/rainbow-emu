@@ -19,6 +19,11 @@ pub const MINI2G_FIRMWARE: Input = Input {
     what: "your own copy of the mini 2G's firmware partition image, Firmware-7.2.6.1 from iPod_7.1.4.1.ipsw",
 };
 
+pub const COLOR_FIRMWARE: Input = Input {
+    var: "RAINBOW_COLOR_FIRMWARE",
+    what: "your own copy of the 4G Color's firmware partition image, Firmware-11.4.2.1 from iPod_11.1.2.1.ipsw",
+};
+
 pub const LIBRARY: Input =
     Input { var: "RAINBOW_LIBRARY", what: "a disk image made with `testlib --tracks 100 --audio`" };
 

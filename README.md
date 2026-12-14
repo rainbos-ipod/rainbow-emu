@@ -3,7 +3,8 @@
 An emulator for the iPod 4th generation with a black-and-white screen (PP5020, board revisions `0x00050013` and
 `0x00050014`). It boots Apple's own firmware, RetailOS 3.1.1, and gives the same run, instruction for instruction,
 every time. It also emulates the iPod mini 2nd generation (PP5022), which boots its RetailOS 1.4.1 with
-`--model mini2g`; see [The mini 2G](#the-mini-2g). Use it to develop or study 4G firmware without an iPod: drive the click wheel from a script, take
+`--model mini2g`, and the iPod 4G Color and Photo (PP5020 with a colour screen), which boot their RetailOS 1.2.1
+with `--model color`; see [The mini 2G](#the-mini-2g) and [The 4G Color](#the-4g-color). Use it to develop or study 4G firmware without an iPod: drive the click wheel from a script, take
 screenshots, record the audio, read memory, plug in a USB cable, or debug with GDB.
 
 rainbow-emu ships no Apple firmware. You download Apple's file yourself, as below.
@@ -30,7 +31,7 @@ needs nothing from RainbOS.
 The PP5020 and its devices follow [clicky](https://github.com/daniel5151/clicky), which is the reference for how
 the hardware behaves. Where rainbow-emu departs from clicky:
 
-- **The 4G mono**, both board revisions, and **the mini 2G**. The 4G mono is the default.
+- **The 4G mono**, both board revisions, **the mini 2G** and **the 4G Color**. The 4G mono is the default.
 - **One thread and a cycle-counted clock.** One step runs one instruction on each running core and advances
   virtual time by one cycle; `--cycles-per-us` sets how many cycles make a microsecond (default 80). Timers, the
   RTC and the PCF50605's clock run on that clock, so two runs with the same inputs are identical. When both cores
@@ -80,8 +81,8 @@ new file instead. A 3.1.1 disk with music on it needs an iTunes database; the Ra
 
 | Option | What it sets |
 |---|---|
-| `--model 4g\|mini2g` | Which iPod (default `4g`, the 4G mono); see [The mini 2G](#the-mini-2g) |
-| `--board 0x50013\|0x50014` | The board revision the boot loader reports (default `0x50014`; `0x70000` with `--model mini2g`) |
+| `--model 4g\|mini2g\|color` | Which iPod (default `4g`, the 4G mono); see [The mini 2G](#the-mini-2g) and [The 4G Color](#the-4g-color) |
+| `--board 0x50013\|0x50014` | The board revision the boot loader reports (default `0x50014`; `0x70000` with `--model mini2g`, `0x60000` with `--model color`) |
 | `--policy-flags <n>` | The `PolicyFlags` word at `sysinfo + 0x138`, which 3.1.1 reads at `0x799e8`: bit 0 caps the volume at 216 of 256, as on players sold in the EU. Without it the word is RAM's fill, `0x2d2d2d2d`, so 3.1.1 runs as an EU player; `--policy-flags 0` runs it as most players |
 | `--power battery\|firewire\|usb` | What the firmware sees on the power pins (default `battery`). On FireWire or USB power, 3.1.1 left alone for about a minute of virtual time shows the full-screen "Charging" battery. `usb` is a charger; to plug into a computer, see [USB](#usb) |
 | `--disk-kind hdd\|flash` | What the drive reports in IDENTIFY. `hdd` is the stock Toshiba MK2004GAL (rotation rate not reported); `flash` is an iFlash SD adapter (non-rotating). Both report the same geometry and capacity |
@@ -94,7 +95,8 @@ Any access to a device the emulator does not model is reported once, unless `--q
 
 `--screenshot <file>` saves the LCD as a PNG when the run ends, and a script's `screenshot <name>` saves it at
 that point. The PNG holds the LCD controller's display RAM in four greys, 168 pixels wide, a little more than
-the 160 by 128 the screen shows. On the mini 2G it holds the 138 by 110 pixels the mini's screen shows.
+the 160 by 128 the screen shows. On the mini 2G it holds the 138 by 110 pixels the mini's screen shows. On the 4G
+Color it is the 220 by 176 panel in colour, 8 bits for each of red, green and blue.
 
 ## Scripts
 
@@ -288,6 +290,7 @@ unless it is set:
 | `RAINBOW_LIBRARY` | A disk image made with `testlib --tracks 100 --audio` |
 | `RAINBOW_TONE_LIBRARY` | A disk image made with `testlib --tracks 100 --tone 441` |
 | `RAINBOW_MINI2G_FIRMWARE` | Your own `Firmware-7.2.6.1`; see [The mini 2G](#the-mini-2g) |
+| `RAINBOW_COLOR_FIRMWARE` | Your own `Firmware-11.4.2.1`; see [The 4G Color](#the-4g-color) |
 
 ```sh
 testlib --tracks 100 --audio --out lib100-audio.img
@@ -313,6 +316,10 @@ RAINBOW_FIRMWARE=Firmware-4.3.1.1 RAINBOW_LIBRARY=lib100-audio.img RAINBOW_TONE_
   presses Select to the main menu, turns to Settings, opens it and goes back with Menu, checking the highlighted
   row and the hashes of four screens, saved under `target/tmp/mini`. With the tone library too, it plays the first
   song and checks the I2S recording as `tests/wav.rs` does.
+- `tests/color.rs` (4G Color firmware) boots 1.2.1 to its Language menu, checks that screenshots are 220 by 176
+  in colour, presses Select to the main menu, turns to Extras, opens it and goes back with Menu, checking the blue
+  highlighted row and the hashes of four screens, saved under `target/tmp/color`. With the tone library too, it
+  plays the first song and checks the I2S recording as `tests/wav.rs` does.
 
 The firmware tests take about 50 s together on an M-series Mac.
 
@@ -348,6 +355,47 @@ keep what is written: the cache controller's `+0x10` and `+0x14` and the device 
 share the mono LCD bridge and HD66753, the click wheel, the drive, the I2S output and the rest. The mini's screen
 shows rows 0 to 109 of the controller and the 138 columns 1.4.1 draws in.
 
+## The 4G Color
+
+`--model color` makes the board an iPod 4G Color, which is also the iPod photo: Apple's `iPod_11.1.2.1.ipsw`
+(Color) and `iPod_5.1.2.1.ipsw` (Photo) hold the same firmware partition image, `Firmware-11.4.2.1` and
+`Firmware-5.4.2.1`, RetailOS 1.2.1:
+
+```sh
+curl -O https://secure-appldnld.apple.com/iPod/SBML/osx/bundles/061-2694.20060912.ipDcD/iPod_11.1.2.1.ipsw
+unzip iPod_11.1.2.1.ipsw Firmware-11.4.2.1
+target/release/rainbow-emu --model color --firmware Firmware-11.4.2.1 --until-screen --quiet-steps 2000000 \
+    --screenshot color.png
+```
+
+On a blank disk 1.2.1 has drawn the first-boot Language menu by 89,669,632 steps, 6.6 s of virtual time. Select
+then opens the main menu, titled "iPod". Scripts, the wheel, disks made with testlib, `--wav`, the headphone
+recording, the codec log and GDB work as on the 4G mono. The Color has the same PP5020, 96 KiB of fast RAM, `'IsyS'`
+tag and WM8975 as the 4G mono. It differs in:
+
+| | 4G mono | 4G Color |
+|---|---|---|
+| Board revision | `0x5xxxx` | `0x6xxxx`: 1.2.1 asks for a reset otherwise. `0x60000` is the Color, `0x60004` the Photo (Rockbox) |
+| Screen | Mono LCD bridge at `0x70003000`, HD66753 | Colour LCD bridge at `0x70008a00`, 220 by 176, 16 bits a pixel |
+| GPIO A0 | | The LCD's frame signal |
+| Screenshots | 168 by 128, four greys | 220 by 176, colour |
+
+How 1.2.1 draws a frame. It sets the controller's window through the bridge's port (`+0x0c`), two 16-bit words
+with top byte `0x80` for each register: `0x13` to `0x16` bound the controller's lines, which run down the panel
+from its right edge, and `0x12` to `0x15` the pixels within a line. It writes the block's length in bytes less
+one to the low half of the block config register (`+0x24`), points APB DMA channel 0 at the frame and at the
+block data port (`+0x100`) on request line 11, and sets bit 29 of the block control register (`+0x20`). Then it
+waits. A thread (`0x1a4e8c`) that wakes on every change of GPIO A0 starts the channel, with its interrupt, when a
+block is waiting. The channel's end-of-block interrupt on line 26 then releases the next block. A full frame is
+77,440 bytes, more than a block holds, so it goes as two blocks of 65,472 and 11,968 bytes. Pixels are RGB565
+with their two bytes swapped.
+
+The bridge requests DMA on line 11 while a block wants data, and clears bit 29 once it has the whole block. The
+frame signal is a 60 Hz square wave: what drives GPIO A0 on the board, and how fast, is a guess that only has to
+make 1.2.1 start its blocks. Of the two controller types Rockbox knows, only type 0, which 1.2.1 uses with
+revision `0x60000`, is modelled. 1.2.1 also addresses an I2C device at `0x2a` now and then; the emulator has
+none there, the firmware gets no acknowledgement and carries on, and the run reports the access as unmodelled.
+
 ## What is modelled
 
 | Block | Address | Notes |
@@ -359,13 +407,14 @@ shows rows 0 to 109 of the controller and the 138 columns 1.4.1 draws in.
 | Interrupt controller | `0x60004000` | Both banks, IRQ and FIQ, per core |
 | Timers, microsecond counter, RTC | `0x60005000` | |
 | Device and cache controllers, exception vectors | `0x60006000`, `0x6000c000`, `0x6000f000` | |
-| GPIO and its masked-write mirrors | `0x6000d000`, `0x6000d800` | Hold on A5; charging on B0, FireWire power on C2, USB power on D3 |
+| GPIO and its masked-write mirrors | `0x6000d000`, `0x6000d800` | Hold on A5; charging on B0, FireWire power on C2, USB power on D3; on the 4G Color, the LCD's frame signal on A0 |
 | PP controller | `0x70000000` | Chip ID `PP5020D`, or `PP5022C` on the mini 2G |
 | Mono LCD bridge and HD66753 | `0x70003000` | |
+| Colour LCD bridge and its controller | `0x70008a00` | 4G Color only: the port, the block registers and the block data port fed by APB DMA on request line 11; type 0 window registers |
 | I2C with PCF50605 and WM8975 (WM8711 on the mini 2G) | `0x7000c000` | The PCF50605's clock starts at 2026-01-01 00:00 UTC. A word written at `0x0c` carries up to four bytes, as RetailOS packs them. Of either codec only the headphone gain is modelled; every register write is logged |
 | Click wheel controller | `0x7000c100` | Five buttons, 96 wheel positions, Hold. Always touched, as in clicky |
 | IDE controller and drive | `0xc3000000` | PIO and the controller's DMA engine. As ATA has it, no interrupt before a write's first block, none in a DMA write until it ends, and none after a PIO read's last block. Written sectors are tracked for write-back |
-| APB DMA | `0x6000a000` | Four channels, flow control on request lines, end-of-block interrupt on line 26. Double buffering is not modelled |
+| APB DMA | `0x6000a000` | Four channels, flow control on request lines, end-of-block interrupt on line 26. Double buffering is not modelled. Request line 11 is the 4G Color's LCD bridge; on the other models it reads as asserted, as in clicky |
 | I2S output | `0x70002800` | A 16-slot FIFO that plays one frame per 1/44,100 s of virtual time and requests DMA |
 | FireWire | `0xc6000000` | Registers only |
 | USB controller | `0xc5000000` | VBUS, a bus reset and a computer's enumeration on endpoint 0. USB interrupt on line 20 |

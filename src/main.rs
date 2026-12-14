@@ -19,9 +19,11 @@ usage: rainbow-emu --firmware <file> [options]
   --save-disk <file>     when the run ends, write the whole disk to <file>
   --disk-kind <kind>     what the drive reports in IDENTIFY: hdd (a Toshiba
                          MK2004GAL) or flash (an iFlash adapter) (default hdd)
-  --model <model>        the iPod: 4g (the 4G mono) or mini2g (default 4g)
+  --model <model>        the iPod: 4g (the 4G mono), mini2g or color (the 4G Color
+                         and Photo) (default 4g)
   --board <rev>          the board revision: 0x50013 or 0x50014 on the 4G mono
-                         (default 0x50014), 0x7xxxx on the mini 2G (default 0x70000)
+                         (default 0x50014), 0x7xxxx on the mini 2G (default 0x70000),
+                         0x6xxxx on the 4G Color (default 0x60000)
   --policy-flags <n>     sysinfo's PolicyFlags word; bit 0 caps the volume as on EU
                          players (default: left as RAM's fill, which has bit 0 set)
   --power <source>       battery, firewire or usb (default battery)
@@ -251,7 +253,7 @@ fn run(a: Args) -> Result<(), String> {
         elapsed.as_secs_f64()
     );
     println!("pc: CPU {:#010x}  COP {:#010x}", sys.pc(Core::Cpu), sys.pc(Core::Cop));
-    println!("LCD writes: {}", sys.board.lcd.writes);
+    println!("LCD writes: {}", sys.board.lcd_writes());
     if let Some(t) = &sys.board.trace {
         println!("device accesses: {}", t.count);
     }

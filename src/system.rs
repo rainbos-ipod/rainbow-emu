@@ -150,6 +150,9 @@ impl System {
             resume_past: None,
         };
         sys.board.eide.drive.kind = cfg.disk_kind;
+        if cfg.model == Model::Color4g {
+            sys.board.lcd_frame(&mut sys.ctx);
+        }
         crate::hle::boot(firmware, &mut sys.board, &mut sys.ctx, &mut sys.cpu, &mut sys.cop, cfg.board_rev, cfg.policy_flags)?;
         Ok(sys)
     }
@@ -321,7 +324,7 @@ impl System {
             }
             if let Some(quiet) = quiet_steps {
                 if self.steps & 0xfff == 0 {
-                    let w = self.board.lcd.writes;
+                    let w = self.board.lcd_writes();
                     if w != last_writes {
                         last_writes = w;
                         last_change = self.steps;
@@ -353,6 +356,9 @@ impl System {
             }
             if self.ctx.deadline(Event::Usb) <= self.ctx.cycles {
                 self.board.usb_fire(&mut self.ctx);
+            }
+            if self.ctx.deadline(Event::LcdFrame) <= self.ctx.cycles {
+                self.board.lcd_frame(&mut self.ctx);
             }
             if self.ctx.deadline(Event::WakeCpu) <= self.ctx.cycles {
                 self.ctx.cancel(Event::WakeCpu);

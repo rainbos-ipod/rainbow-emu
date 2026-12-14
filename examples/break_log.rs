@@ -2,7 +2,7 @@
 //! firmware paths such as a menu selection. Breakpoints count only after the `arm` step, so navigation before it
 //! is not logged.
 //!
-//! cargo run --release --example break_log -- --firmware <file> --disk <img> [--model mini2g] --break 0x951e0 [--break ...]
+//! cargo run --release --example break_log -- --firmware <file> --disk <img> [--model mini2g|color] --break 0x951e0 [--break ...]
 //!     [--mem r8:0:8] [--max 200] [--shot out.png] --do wait:10000 --do press:select --do turn:9 --do arm
 //!     --do press:select --do wait:2000
 //!
@@ -178,7 +178,7 @@ fn main() {
         match a.as_str() {
             "--firmware" => firmware = Some(val()),
             "--disk" => disk = Some(val()),
-            "--model" => model = Model::parse(&val()).expect("model: 4g or mini2g"),
+            "--model" => model = Model::parse(&val()).expect("model: 4g, mini2g or color"),
             "--break" => breaks.push(num(&val()) as u32),
             "--watch" => watches.push(num(&val()) as u32),
             "--do" => steps.push(val()),
