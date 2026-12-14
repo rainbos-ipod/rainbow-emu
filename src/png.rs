@@ -1,4 +1,4 @@
-//! A minimal 8-bit greyscale PNG writer (uncompressed deflate blocks).
+//! A minimal 8-bit greyscale and RGB PNG writer (uncompressed deflate blocks).
 
 fn crc32(data: &[u8]) -> u32 {
     let mut crc = !0u32;

@@ -5,7 +5,9 @@
 use std::io::Write;
 
 use crate::ctx::{Core, Ctx};
+use crate::devices::ahb_dma::{self, AhbDma};
 use crate::devices::apb_dma::ApbDma;
+use crate::devices::bcm2722::Bcm2722;
 use crate::devices::cpucon::CpuCon;
 use crate::devices::firewire::Firewire;
 use crate::devices::flash::Flash;
@@ -45,6 +47,8 @@ pub enum Model {
     Mono4g,
     Mini2g,
     Color4g,
+    /// The iPod Video 5.5G: a PP5022 with its screen behind a BCM2722.
+    Video,
 }
 
 impl Model {
@@ -53,6 +57,7 @@ impl Model {
             "4g" | "4g-mono" => Some(Model::Mono4g),
             "mini2g" | "mini-2g" => Some(Model::Mini2g),
             "color" | "4g-color" | "photo" => Some(Model::Color4g),
+            "video" | "video5.5g" | "video-5.5g" => Some(Model::Video),
             _ => None,
         }
     }
@@ -62,6 +67,7 @@ impl Model {
             Model::Mono4g => "4G mono",
             Model::Mini2g => "mini 2G",
             Model::Color4g => "4G Color",
+            Model::Video => "Video 5.5G",
         }
     }
 
@@ -69,14 +75,14 @@ impl Model {
     pub fn chip_id(self) -> &'static [u8; 8] {
         match self {
             Model::Mono4g | Model::Color4g => b"PP5020D ",
-            Model::Mini2g => b"PP5022C ",
+            Model::Mini2g | Model::Video => b"PP5022C ",
         }
     }
 
     /// A PP5022: 128 KiB of fast RAM, the `'IsyS'` tag at its top and the
     /// handshake on bits 22 and 30 of 0x7000003c.
     pub fn pp5022(self) -> bool {
-        self == Model::Mini2g
+        matches!(self, Model::Mini2g | Model::Video)
     }
 
     pub fn iram_size(self) -> usize {
@@ -95,6 +101,8 @@ impl Model {
             Model::Mono4g => 0x0005_0014,
             Model::Mini2g => 0x0007_0000,
             Model::Color4g => 0x0006_0000,
+            // A retail 5.5G's, per siggifly/ipod-emulator's research/17.
+            Model::Video => 0x000b_0011,
         }
     }
 
@@ -103,6 +111,8 @@ impl Model {
             Model::Mono4g => matches!(rev, 0x0005_0013 | 0x0005_0014),
             Model::Mini2g => rev >> 16 == 7,
             Model::Color4g => rev >> 16 == 6,
+            // 1.3's switch at 0x2653a4 gives model type 3 for 0xb.
+            Model::Video => rev >> 16 == 0xb,
         }
     }
 
@@ -115,6 +125,7 @@ impl Model {
             Model::Mono4g => None,
             Model::Mini2g => Some((138, 110)),
             Model::Color4g => Some((crate::devices::lcd_color::WIDTH, crate::devices::lcd_color::HEIGHT)),
+            Model::Video => Some((320, 240)),
         }
     }
 }
@@ -148,6 +159,10 @@ pub struct Board {
     pub serial: [Serial; 2],
     ahb_dma: RegFile,
     pub apb_dma: ApbDma,
+    /// The Video's DMA controller at 0x60008000 and its screen chip. Other
+    /// models keep `ahb_dma` and have no chip at 0x30000000.
+    pub video_dma: AhbDma,
+    pub bcm: Bcm2722,
     pub i2s: I2s,
     /// The codec's headphone gain and its log of register writes, from either chip.
     pub codec: headphone::Shared,
@@ -210,6 +225,15 @@ const GPIO_HOLD: usize = 5;
 const GPIO_CHARGING: usize = 8;
 const GPIO_FIREWIRE_POWER: usize = 18;
 const GPIO_USB_POWER: usize = 27;
+/// GPIO A3 on the Video, active low. 1.3 handles it at 0x22ec34: low, it
+/// reads the PCF50605's clock and tells a listener when the minute changed,
+/// so it looks like the PMU's interrupt line. Low before a listener exists,
+/// it resets the player (0x281b28), which is what stopped the 0180 spike.
+const GPIO_VIDEO_PMU_INT: usize = 3;
+/// The Video's power pins, in the I to L block, per Rockbox's power-ipod.c:
+/// L3 low is the FireWire charger, L4 high is USB power.
+const GPIO_VIDEO_FIREWIRE_POWER: usize = 27;
+const GPIO_VIDEO_USB_POWER: usize = 28;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Width {
@@ -245,6 +269,8 @@ impl Board {
         match model {
             Model::Mono4g | Model::Color4g => i2c.attach(0x1a, Box::new(Wm8975::new(codec.clone()))),
             Model::Mini2g => i2c.attach(0x1a, Box::new(Wm8711::new(codec.clone()))),
+            // The Video's WM8758 is not modelled yet.
+            Model::Video => {}
         }
         let mut gpio = [GpioBlock::new("gpio-abcd"), GpioBlock::new("gpio-efgh"), GpioBlock::new("gpio-ijkl")];
         // Hold is active low: high means the switch is off.
@@ -252,6 +278,11 @@ impl Board {
         gpio[0].set_input(GPIO_CHARGING, power == Power::Battery);
         gpio[0].set_input(GPIO_FIREWIRE_POWER, power != Power::Firewire);
         gpio[0].set_input(GPIO_USB_POWER, power == Power::Usb);
+        if model == Model::Video {
+            gpio[0].set_input(GPIO_VIDEO_PMU_INT, true);
+            gpio[2].set_input(GPIO_VIDEO_FIREWIRE_POWER, power != Power::Firewire);
+            gpio[2].set_input(GPIO_VIDEO_USB_POWER, power == Power::Usb);
+        }
         Board {
             model,
             sdram: vec![RAM_FILL; SDRAM_SIZE],
@@ -280,6 +311,8 @@ impl Board {
             serial: [Serial::default(), Serial::default()],
             ahb_dma: RegFile::new("ahb-dma", 0x2000),
             apb_dma: ApbDma::new(),
+            video_dma: AhbDma::new(),
+            bcm: Bcm2722::new(),
             i2s: I2s::new(codec.clone()),
             codec,
             tv: RegFile::new("tv-out?", 0x100),
@@ -320,13 +353,17 @@ impl Board {
     /// The 4G Color's panel as 8-bit RGB triples, row-major. `None` on the
     /// models with a mono screen.
     pub fn screen_rgb(&self) -> Option<(usize, usize, Vec<u8>)> {
-        use crate::devices::lcd_color::{HEIGHT, WIDTH};
-        (self.model == Model::Color4g).then(|| (WIDTH, HEIGHT, self.lcd_color.render_rgb()))
+        use crate::devices::{bcm2722, lcd_color};
+        match self.model {
+            Model::Color4g => Some((lcd_color::WIDTH, lcd_color::HEIGHT, self.lcd_color.render_rgb())),
+            Model::Video => Some((bcm2722::WIDTH, bcm2722::HEIGHT, self.bcm.panel_rgb())),
+            _ => None,
+        }
     }
 
     /// Writes to whichever LCD the model has, for telling when a screen is drawn.
     pub fn lcd_writes(&self) -> u64 {
-        self.lcd.writes + self.lcd_color.writes
+        self.lcd.writes + self.lcd_color.writes + self.bcm.panel_writes
     }
 
     /// Toggles the 4G Color's frame signal on GPIO A0 and schedules the next
@@ -348,6 +385,9 @@ impl Board {
     pub fn set_usb_power(&mut self, on: bool) {
         self.gpio[0].set_input(GPIO_USB_POWER, on);
         self.gpio[0].set_input(GPIO_CHARGING, !on);
+        if self.model == Model::Video {
+            self.gpio[2].set_input(GPIO_VIDEO_USB_POWER, on);
+        }
     }
 
     /// The USB host's next step, when its event comes due.
@@ -372,7 +412,8 @@ impl Board {
             | (self.gpio[0].irq() as u64) << 32
             | (self.gpio[1].irq() as u64) << 33
             | (self.gpio[2].irq() as u64) << 34
-            | (self.opto.irq as u64) << 40;
+            | (self.opto.irq as u64) << 40
+            | (self.video_dma.irq() as u64) << ahb_dma::IRQ_LINE;
         Lines {
             cpu: shared | (self.mailbox.cpu_irq as u64) << 4,
             cop: shared | (self.mailbox.cop_irq as u64) << 4,
@@ -396,7 +437,9 @@ impl Board {
             0x6000_5014..=0x6000_5017 => D(&mut self.rtc, phys - 0x6000_5014),
             0x6000_6000..=0x6000_6fff => D(&mut self.devcon, phys - 0x6000_6000),
             0x6000_7000..=0x6000_7fff => D(&mut self.cpucon, phys - 0x6000_7000),
+            0x6000_8000..=0x6000_9fff if self.model == Model::Video => D(&mut self.video_dma, phys - 0x6000_8000),
             0x6000_8000..=0x6000_9fff => D(&mut self.ahb_dma, phys - 0x6000_8000),
+            0x3000_0000..=0x3007_ffff if self.model == Model::Video => D(&mut self.bcm, phys - 0x3000_0000),
             0x6000_a000..=0x6000_bfff => D(&mut self.apb_dma, phys - 0x6000_a000),
             0x6000_c000..=0x6000_cfff => D(&mut self.cachecon, phys - 0x6000_c000),
             0x6000_d000..=0x6000_d07f => D(&mut self.gpio[0], phys - 0x6000_d000),
@@ -548,6 +591,9 @@ impl Board {
     /// Drains the I2S FIFO by virtual time, then lets APB DMA move one word,
     /// as clicky does each step. DMA accesses do not appear in the trace.
     pub fn tick_audio(&mut self, ctx: &mut Ctx) {
+        if self.video_dma.next_due <= ctx.cycles {
+            self.run_video_dma(ctx);
+        }
         self.i2s.tick(ctx);
         self.apb_dma.i2s_request = self.i2s.drq;
         if self.model == Model::Color4g {
@@ -585,6 +631,51 @@ impl Board {
             _ => ctx.unimplemented("apb-dma destination", t.dst, crate::ctx::Access::Write),
         }
         self.apb_dma.complete(&t);
+    }
+
+    /// Moves the Video DMA controller's finished blocks between RAM and the
+    /// peripheral, whose address stays put: the BCM2722's data port keeps its
+    /// own address.
+    fn run_video_dma(&mut self, ctx: &mut Ctx) {
+        for b in self.video_dma.take_due(ctx.cycles) {
+            let width = match b.width {
+                1 => Width::W8,
+                2 => Width::W16,
+                _ => Width::W32,
+            };
+            for i in (0..b.len).step_by(b.width as usize) {
+                let ram = alias_sdram(b.ram.wrapping_add(i));
+                if b.to_peripheral {
+                    let v = match self.route(Core::Cpu, ram) {
+                        Target::Sdram(o) => ram_read(&self.sdram, o, &width),
+                        Target::Iram(o) => ram_read(&self.iram, o, &width),
+                        _ => 0,
+                    };
+                    match self.route(Core::Cpu, b.peripheral) {
+                        Target::Dev(d, o) => match width {
+                            Width::W8 => d.w8(ctx, o, v as u8),
+                            Width::W16 => d.w16(ctx, o, v as u16),
+                            Width::W32 => d.w32(ctx, o, v),
+                        },
+                        _ => ctx.unimplemented("ahb-dma peripheral", b.peripheral, crate::ctx::Access::Write),
+                    }
+                } else {
+                    let v = match self.route(Core::Cpu, b.peripheral) {
+                        Target::Dev(d, o) => match width {
+                            Width::W8 => d.r8(ctx, o) as u32,
+                            Width::W16 => d.r16(ctx, o) as u32,
+                            Width::W32 => d.r32(ctx, o),
+                        },
+                        _ => 0,
+                    };
+                    match self.route(Core::Cpu, ram) {
+                        Target::Sdram(o) => ram_write(&mut self.sdram, o, &width, v),
+                        Target::Iram(o) => ram_write(&mut self.iram, o, &width, v),
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
 
     /// Reads RAM by physical address without side effects, for probes and

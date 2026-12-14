@@ -13,17 +13,20 @@ usage: rainbow-emu --firmware <file> [options]
 
   --firmware <file>      firmware partition image (e.g. Firmware-4.3.1.1)
   --disk <file>          raw disk image, held in memory (default: blank)
-  --blank-disk-mib <n>   size of the blank disk (default 64)
+  --blank-disk-mib <n>   size of the blank disk (default 64); on the Video the blank
+                         disk holds the firmware partition and an empty FAT32
+                         volume, and is at least 256
   --write-back           when the run ends, write the sectors the firmware wrote
                          into the --disk file
   --save-disk <file>     when the run ends, write the whole disk to <file>
   --disk-kind <kind>     what the drive reports in IDENTIFY: hdd (a Toshiba
                          MK2004GAL) or flash (an iFlash adapter) (default hdd)
-  --model <model>        the iPod: 4g (the 4G mono), mini2g or color (the 4G Color
-                         and Photo) (default 4g)
+  --model <model>        the iPod: 4g (the 4G mono), mini2g, color (the 4G Color
+                         and Photo) or video (the 5.5G) (default 4g)
   --board <rev>          the board revision: 0x50013 or 0x50014 on the 4G mono
                          (default 0x50014), 0x7xxxx on the mini 2G (default 0x70000),
-                         0x6xxxx on the 4G Color (default 0x60000)
+                         0x6xxxx on the 4G Color (default 0x60000), 0xbxxxx on the
+                         Video (default 0xb0011)
   --policy-flags <n>     sysinfo's PolicyFlags word; bit 0 caps the volume as on EU
                          players (default: left as RAM's fill, which has bit 0 set)
   --power <source>       battery, firewire or usb (default battery)
@@ -171,6 +174,7 @@ fn run(a: Args) -> Result<(), String> {
     let firmware = std::fs::read(&a.firmware).map_err(|e| format!("{}: {e}", a.firmware))?;
     let disk = match &a.disk {
         Some(p) => std::fs::read(p).map_err(|e| format!("{p}: {e}"))?,
+        None if a.cfg.model == Model::Video => rainbow_emu::disk::video(&firmware, a.blank_mib.max(256) << 20)?,
         None => vec![0; a.blank_mib << 20],
     };
     let mut sys = System::new(&a.cfg, &firmware, disk)?;
@@ -254,6 +258,13 @@ fn run(a: Args) -> Result<(), String> {
     );
     println!("pc: CPU {:#010x}  COP {:#010x}", sys.pc(Core::Cpu), sys.pc(Core::Cop));
     println!("LCD writes: {}", sys.board.lcd_writes());
+    if a.cfg.model == Model::Video {
+        let c = &sys.board.bcm.counts;
+        println!(
+            "BCM2722: {} bytes written, {} messages, {} general commands, {} surfaces, {} frames shown, {} commands",
+            c.bytes_written, c.messages, c.general_commands, c.surfaces, c.presents, c.commands
+        );
+    }
     if let Some(t) = &sys.board.trace {
         println!("device accesses: {}", t.count);
     }

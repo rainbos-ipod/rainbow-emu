@@ -14,6 +14,7 @@ pub struct Image {
     pub len: u32,
     pub addr: u32,
     pub entry_offset: u32,
+    pub checksum: u32,
 }
 
 fn le32(b: &[u8], o: usize) -> u32 {
@@ -42,9 +43,29 @@ pub fn parse_firmware(fw: &[u8]) -> Result<Vec<Image>, String> {
             len: le32(entry, 16),
             addr: le32(entry, 20),
             entry_offset: le32(entry, 24),
+            checksum: le32(entry, 28),
         });
     }
     Ok(images)
+}
+
+/// An image's bytes. The data starts one device sector after `dev_offset`:
+/// 0x200 on 512-byte-sector disks and 0x800 on the 5.5G's 2048-byte ones.
+/// The sector size is the one whose bytes sum to the image's checksum, as
+/// iPod5.5Firm finds it; 0x200 when neither does.
+pub fn image_data<'a>(fw: &'a [u8], image: &Image) -> Result<&'a [u8], String> {
+    let at = |base: usize| {
+        let start = image.dev_offset as usize + base;
+        fw.get(start..start + image.len as usize)
+    };
+    let sums = |d: &[u8]| d.iter().fold(0u32, |a, &b| a.wrapping_add(b as u32)) == image.checksum;
+    if let Some(d) = at(0x800).filter(|d| sums(d)) {
+        if !at(0x200).is_some_and(sums) {
+            return Ok(d);
+        }
+    }
+    let name = String::from_utf8_lossy(&image.name).into_owned();
+    at(0x200).ok_or(format!("{name} runs past the end of the file"))
 }
 
 /// Where the loader leaves the `sysinfo` record, and the tag-and-pointer
@@ -81,6 +102,22 @@ fn sysinfo(board_rev: u32, policy_flags: Option<u32>) -> Vec<u8> {
     s
 }
 
+/// The fields the Video's 1.3 reads beyond the 4G's: the SDRAM base at
+/// `+0x7c` (iPodLinux's `sdram_base`), the hardware revision at `+0x84`
+/// (1.3 copies 248 bytes of `sysinfo` at 0x281224 and reads the model from
+/// `+0x84` at 0x265164) and the RAM size at `+0xe0` (read at 0x13e8; the
+/// offset is from siggifly/ipod-emulator's research/02).
+pub const VIDEO_SDRAM_BASE_OFFSET: usize = 0x7c;
+pub const VIDEO_HW_REV_OFFSET: usize = 0x84;
+pub const VIDEO_RAM_SIZE_OFFSET: usize = 0xe0;
+
+fn video_sysinfo(s: &mut [u8], board_rev: u32) {
+    let mut put = |o: usize, v: u32| s[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    put(VIDEO_SDRAM_BASE_OFFSET, SDRAM_BASE);
+    put(VIDEO_HW_REV_OFFSET, board_rev);
+    put(VIDEO_RAM_SIZE_OFFSET, crate::board::SDRAM_SIZE as u32);
+}
+
 /// Loads `osos` and sets up both cores and fast RAM as the boot loader would.
 pub fn boot(
     fw: &[u8],
@@ -93,8 +130,7 @@ pub fn boot(
 ) -> Result<(), String> {
     let images = parse_firmware(fw)?;
     let os = images.iter().find(|i| &i.name == b"osos").ok_or("no osos image")?;
-    let start = os.dev_offset as usize + 0x200;
-    let data = fw.get(start..start + os.len as usize).ok_or("osos runs past the end of the file")?;
+    let data = image_data(fw, os)?;
     let at = os.addr.checked_sub(SDRAM_BASE).ok_or("osos does not load into SDRAM")? as usize;
     board.sdram.get_mut(at..at + data.len()).ok_or("osos does not fit in SDRAM")?.copy_from_slice(data);
 
@@ -104,7 +140,10 @@ pub fn boot(
     *cop = *cpu;
     cpu.reg_set(Mode::Irq, reg::SP, 0x4001_7bfc);
 
-    let sysinfo = sysinfo(board_rev, policy_flags);
+    let mut sysinfo = sysinfo(board_rev, policy_flags);
+    if board.model == crate::board::Model::Video {
+        video_sysinfo(&mut sysinfo, board_rev);
+    }
     let iram = |a: u32| (a - IRAM_BASE) as usize;
     board.iram[iram(SYSINFO_LOC)..iram(SYSINFO_LOC) + sysinfo.len()].copy_from_slice(&sysinfo);
     let tag = if board.model.pp5022() { SYSINFO_TAG_PP5022 } else { SYSINFO_TAG };

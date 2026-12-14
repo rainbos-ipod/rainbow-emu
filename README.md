@@ -4,7 +4,9 @@ An emulator for the iPod 4th generation with a black-and-white screen (PP5020, b
 `0x00050014`). It boots Apple's own firmware, RetailOS 3.1.1, and gives the same run, instruction for instruction,
 every time. It also emulates the iPod mini 2nd generation (PP5022), which boots its RetailOS 1.4.1 with
 `--model mini2g`, and the iPod 4G Color and Photo (PP5020 with a colour screen), which boot their RetailOS 1.2.1
-with `--model color`; see [The mini 2G](#the-mini-2g) and [The 4G Color](#the-4g-color). Use it to develop or study 4G firmware without an iPod: drive the click wheel from a script, take
+with `--model color`; see [The mini 2G](#the-mini-2g) and [The 4G Color](#the-4g-color). It boots the iPod Video
+5.5G's RetailOS 1.3 to its menus with `--model video`, drawing through a model of the Broadcom screen chip; see
+[The Video 5.5G](#the-video-55g). Use it to develop or study 4G firmware without an iPod: drive the click wheel from a script, take
 screenshots, record the audio, read memory, plug in a USB cable, or debug with GDB.
 
 rainbow-emu ships no Apple firmware. You download Apple's file yourself, as below.
@@ -31,7 +33,8 @@ needs nothing from RainbOS.
 The PP5020 and its devices follow [clicky](https://github.com/daniel5151/clicky), which is the reference for how
 the hardware behaves. Where rainbow-emu departs from clicky:
 
-- **The 4G mono**, both board revisions, **the mini 2G** and **the 4G Color**. The 4G mono is the default.
+- **The 4G mono**, both board revisions, **the mini 2G**, **the 4G Color** and **the Video 5.5G**. The 4G mono is
+  the default.
 - **One thread and a cycle-counted clock.** One step runs one instruction on each running core and advances
   virtual time by one cycle; `--cycles-per-us` sets how many cycles make a microsecond (default 80). Timers, the
   RTC and the PCF50605's clock run on that clock, so two runs with the same inputs are identical. When both cores
@@ -291,6 +294,7 @@ unless it is set:
 | `RAINBOW_TONE_LIBRARY` | A disk image made with `testlib --tracks 100 --tone 441` |
 | `RAINBOW_MINI2G_FIRMWARE` | Your own `Firmware-7.2.6.1`; see [The mini 2G](#the-mini-2g) |
 | `RAINBOW_COLOR_FIRMWARE` | Your own `Firmware-11.4.2.1`; see [The 4G Color](#the-4g-color) |
+| `RAINBOW_VIDEO_FIRMWARE` | Your own `Firmware-25.6.3`; see [The Video 5.5G](#the-video-55g) |
 
 ```sh
 testlib --tracks 100 --audio --out lib100-audio.img
@@ -320,6 +324,9 @@ RAINBOW_FIRMWARE=Firmware-4.3.1.1 RAINBOW_LIBRARY=lib100-audio.img RAINBOW_TONE_
   in colour, presses Select to the main menu, turns to Extras, opens it and goes back with Menu, checking the blue
   highlighted row and the hashes of four screens, saved under `target/tmp/color`. With the tone library too, it
   plays the first song and checks the I2S recording as `tests/wav.rs` does.
+- `tests/video.rs` (Video firmware) boots 1.3 on a disk from `rainbow_emu::disk::video` to its Language menu and
+  checks that the BCM2722's program was started, that 1.3 made two surfaces and showed one, and that the 320 by
+  240 screen has a grey title bar, a blue highlight and a white list. The screen is saved under `target/tmp/video`.
 
 The firmware tests take about 50 s together on an M-series Mac.
 
@@ -396,19 +403,84 @@ make 1.2.1 start its blocks. Of the two controller types Rockbox knows, only typ
 revision `0x60000`, is modelled. 1.2.1 also addresses an I2C device at `0x2a` now and then; the emulator has
 none there, the firmware gets no acknowledgement and carries on, and the run reports the access as unmodelled.
 
+## The Video 5.5G
+
+`--model video` makes the board an iPod Video 5.5G: a PP5022 whose screen is driven by a Broadcom BCM2722. Its
+restore image is `iPod_25.1.3.ipsw`, and the firmware partition image inside it is `Firmware-25.6.3`, RetailOS 1.3:
+
+```sh
+curl -O https://secure-appldnld.apple.com/iPod/SBML/osx/bundles/061-2967.20080313.Cnvkg/iPod_25.1.3.ipsw
+unzip iPod_25.1.3.ipsw Firmware-25.6.3
+target/release/rainbow-emu --model video --firmware Firmware-25.6.3 --until-screen --screenshot video.png
+```
+
+1.3 reads its `rsrc` image, which holds its fonts and the BCM2722's program `vmcs.bin`, from the firmware partition
+on the disk, after it has mounted the data partition. Without `--disk`, the emulator therefore builds the disk a
+restored Windows-formatted 5.5G holds (`src/disk.rs`): an MBR whose entries count 2048-byte blocks, the firmware
+image at block 63 and an empty FAT32 volume with 2048-byte sectors, 256 MiB in all. On a blank disk 1.3 never
+reads `rsrc` and asks for a reset at 0.249 s, when its display server finds no screen.
+
+On the built disk 1.3 draws the first-boot Language menu, in colour, 3.4 s of virtual time after reset; `--until-screen`
+stops after 263,065,600 steps, about 14 s on an M-series Mac. Select opens the main menu, titled "iPod", and the
+wheel moves the highlight. Nothing past that has been checked, and there is no sound: the WM8758 codec is not
+modelled, and the writes to it on I2C `0x1a` and to a block at `0x7000c300` are reported as unmodelled.
+
+| | mini 2G | Video 5.5G |
+|---|---|---|
+| Image base in the firmware file | `0x200` | `0x800`: the disk has 2048-byte sectors. The loader takes the base whose bytes sum to the image's checksum |
+| `sysinfo` | Board revision at `+0x128` | Also the SDRAM base at `+0x7c`, the board revision at `+0x84` and the RAM size at `+0xe0`, which 1.3 reads |
+| Board revision | `0x7xxxx` | `0xbxxxx` (default `0xb0011`, a retail 5.5G's) |
+| GPIO A3 | | High. 1.3 treats it as the PCF50605's interrupt line: low before a clock listener exists, it resets the player |
+| Power pins | C2 FireWire, D3 USB | L3 low FireWire, L4 high USB (Rockbox's `power-ipod.c`), as well as C2 and D3 |
+| Screen | Mono LCD bridge, 138 by 110 | BCM2722 at `0x30000000`, 320 by 240 RGB565; screenshots in colour |
+| DMA controller at `0x60008000` | Registers only | Modelled: 1.3 moves `vmcs.bin` and every frame to the BCM2722 with it |
+
+### The BCM2722
+
+`src/devices/bcm2722.rs` models the chip at its host port and at the protocol 1.3 speaks over it; it does not run
+the VideoCore program 1.3 uploads. The port is eight 16-bit registers `0x10000` apart: data, write address, read
+address and control, twice. Addresses auto-increment, and 1.3 writes them as two halfwords.
+
+1.3's start-up, read from its uploader at `0x287698`: it writes eight bootstrap bytes to both control registers,
+`vmcs.bin` (201,376 bytes) to chip address 0 through DMA, zero to `0x1f8`, `0xc0000000` to `0x10000c00` and waits
+for bit 0 there, then writes `0xa5a50002` to `0x10000400`, which starts the program, and waits for `0x1f8` to turn
+non-zero. 2 ms after that write the model answers as the program would: `0x1f8` reads 1 and `0x1fc` the address of
+a channel directory. The directory has eight slots; each used slot points at a record with a service tag and two
+rings, host to chip and chip to host, with their read and write pointers. A message is a 16-byte header
+(`0xf1a55a1f`, a sequence number, an opcode, the payload length) and its payload padded to 16 bytes. When 1.3
+moves a ring's write pointer, the model reads the messages and puts a reply on the other ring at once.
+
+Two services are offered. Tag 1 takes general commands as text (1.3 sends `set_vll_dir`,
+`power_management set_policy manual 27`, `display_control` and `pm_set_policy min` before its first screen) and
+answers each with an empty reply. Tag 2 is the display. 1.3 also looks for a tag 7 service, which is not
+identified; with or without it, 1.3 draws the same first screen, so it is left out. On the display, opcode 8 makes a surface (1.3 makes two, 320 by 240 with a
+640-byte pitch) and answers a handle and a chip address, where 1.3 then uploads its pixels; opcode 1 starts an
+update; opcode 3 shows a surface (word 3 of its payload); opcode 2 ends the update, and the model copies the shown
+surface to the panel. The panel is what screenshots show. The command interface the boot loader and Rockbox use,
+a frame at `0xe0000` and command 0 at `0x1f8` started by writing `0x31` to the control register, also reaches the
+panel.
+
+What is our choice rather than read from 1.3: where the directory and rings live, the ring sizes, the handle
+values, the chip addresses of surfaces, the 2 ms start-up time and the answers' contents beyond the words 1.3 reads.
+The layout of the channels follows siggifly/ipod-emulator's research notes, checked against 1.3's readers at
+`0x2882c0`, `0x2883d4` and `0x2872fc`. The DMA controller at `0x60008000` has the PP5020 DMA registers Rockbox
+names (command, status, RAM and peripheral addresses), two blocks of which 1.3's driver at `0x1da160` builds; its
+status clears on read and it interrupts on line 27. A block moves when it is done, one microsecond per 32 bytes
+after it starts.
+
 ## What is modelled
 
 | Block | Address | Notes |
 |---|---|---|
 | SDRAM | `0x10000000`, 32 MiB | Repeats every 32 MiB, cached and uncached (`0x9xxxxxxx`) |
-| Fast RAM | `0x40000000`, 96 KiB | 128 KiB on the mini 2G |
+| Fast RAM | `0x40000000`, 96 KiB | 128 KiB on the mini 2G and the Video |
 | Memory controller | `0xf000f000` | Per core: the eight remapping windows and cache registers. Cache contents are not modelled |
 | CPU ID, mailbox, processor control | `0x60000000`, `0x60001000`, `0x60007000` | Sleep, timed waits and wake on interrupt. A mailbox set or a queue write interrupts; a clear does not |
 | Interrupt controller | `0x60004000` | Both banks, IRQ and FIQ, per core |
 | Timers, microsecond counter, RTC | `0x60005000` | |
 | Device and cache controllers, exception vectors | `0x60006000`, `0x6000c000`, `0x6000f000` | |
-| GPIO and its masked-write mirrors | `0x6000d000`, `0x6000d800` | Hold on A5; charging on B0, FireWire power on C2, USB power on D3; on the 4G Color, the LCD's frame signal on A0 |
-| PP controller | `0x70000000` | Chip ID `PP5020D`, or `PP5022C` on the mini 2G |
+| GPIO and its masked-write mirrors | `0x6000d000`, `0x6000d800` | Hold on A5; charging on B0, FireWire power on C2, USB power on D3; on the 4G Color, the LCD's frame signal on A0; on the Video, the PMU's interrupt on A3 and power on L3 and L4 |
+| PP controller | `0x70000000` | Chip ID `PP5020D`, or `PP5022C` on the mini 2G and the Video |
 | Mono LCD bridge and HD66753 | `0x70003000` | |
 | Colour LCD bridge and its controller | `0x70008a00` | 4G Color only: the port, the block registers and the block data port fed by APB DMA on request line 11; type 0 window registers |
 | I2C with PCF50605 and WM8975 (WM8711 on the mini 2G) | `0x7000c000` | The PCF50605's clock starts at 2026-01-01 00:00 UTC. A word written at `0x0c` carries up to four bytes, as RetailOS packs them. Of either codec only the headphone gain is modelled; every register write is logged |
@@ -418,14 +490,16 @@ none there, the firmware gets no acknowledgement and carries on, and the run rep
 | I2S output | `0x70002800` | A 16-slot FIFO that plays one frame per 1/44,100 s of virtual time and requests DMA |
 | FireWire | `0xc6000000` | Registers only |
 | USB controller | `0xc5000000` | VBUS, a bus reset and a computer's enumeration on endpoint 0. USB interrupt on line 20 |
-| AHB DMA, PWM | | Registers that keep what is written |
+| AHB DMA | `0x60008000` | On the Video, two channels from RAM to a fixed peripheral address and back, interrupt on line 27; elsewhere registers that keep what is written |
+| BCM2722 | `0x30000000` | The Video only; see [The BCM2722](#the-bcm2722) |
+| PWM | | Registers that keep what is written |
 | Flash ROM | `0x00000000` | The two words RetailOS reads, as clicky's simulated mode answers them |
 
 The boot ROM and Apple's flash loader are not emulated. `src/hle.rs` does what the loader leaves behind: it copies
 `osos` to SDRAM, starts both cores at its entry point in supervisor mode, writes the `sysinfo` record at
 `0x4000ff18` with the board revision at `+0x128`, and enables GPIO A5. 3.1.1 finds `sysinfo` through a two-word
 record at `0x40017f18`, the tag `'IsyS'` then the pointer, and reboots without the tag; clicky as published
-writes only the pointer, so it does not boot 3.1.1. On the mini 2G the record is at `0x4001ff18`.
+writes only the pointer, so it does not boot 3.1.1. On the mini 2G and the Video the record is at `0x4001ff18`.
 
 ## References
 
@@ -443,6 +517,10 @@ These were the references for how the hardware behaves:
 - Daniel Stenberg's notes on the PortalPlayer
   [memory controller](https://daniel.haxx.se/sansa/memory_controller.txt), as clicky implements them.
 - The ATA command set, for the drive's interrupts in PIO and DMA transfers.
+- For the Video: Rockbox's `lcd-video.c` for the BCM2722's host port and command interface, and
+  [siggifly/ipod-emulator](https://github.com/siggifly/ipod-emulator)'s research notes (CC BY-SA 4.0) for the
+  `sysinfo` fields, the DMA controller at `0x60008000` and the layout of the BCM2722's channels. No code was taken
+  from it.
 
 The crates it uses are [`armv4t_emu`](https://github.com/daniel5151/armv4t_emu), the CPU, and
 [`gdbstub`](https://github.com/daniel5151/gdbstub) with `gdbstub_arch`, the GDB server.

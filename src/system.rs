@@ -295,7 +295,10 @@ impl System {
         if !self.board.cpucon.is_running(Core::Cpu) && !self.board.cpucon.is_running(Core::Cop) {
             // DMA paced by I2S needs every cycle, so time does not skip while
             // a channel runs.
-            let idle = !self.board.eide.drive.dmarq && !self.drive_busy() && !self.board.apb_dma.busy();
+            let idle = !self.board.eide.drive.dmarq
+                && !self.drive_busy()
+                && !self.board.apb_dma.busy()
+                && !self.board.video_dma.busy();
             if idle {
                 let next = self.ctx.next_deadline();
                 if next == NEVER {

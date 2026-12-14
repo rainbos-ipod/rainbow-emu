@@ -3,7 +3,9 @@
 
 use crate::ctx::{Access, Ctx};
 
+pub mod ahb_dma;
 pub mod apb_dma;
+pub mod bcm2722;
 pub mod cpucon;
 pub mod firewire;
 pub mod flash;
