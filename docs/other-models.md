@@ -142,6 +142,30 @@ checked. Three guesses at the end-of-block event failed:
 
 **Size.** 1 to 2 weeks, most of it reading Apple's LCD and DMA drivers to model the block transfer properly.
 
+**Since then.** Ticket 0233 added `--model color` on `main`; the README's "The 4G Color" section describes it.
+1.2.1 boots to its Language menu and main menu, the wheel and buttons work, screenshots are in colour, and a song
+plays through the I2S output (V). Reading Apple's drivers corrected the spike's picture (all V, from the image and
+runs):
+
+- Nothing was missing at the end of a block. The firmware never started the first block: 1.2.1 sets up channel 0
+  and bit 29 of `LCD2_BLOCK_CTRL`, sets a flag (`0x195fc8`) and waits. A thread at `0x1a4e8c` waits for a change on
+  GPIO A0 (its GPIO handler flips the pin's interrupt level each time, so both edges count), and when the flag is
+  set it starts the channel through `0x1a3220` and the DMA object's method at `0x1c20f4`, which sets bits 30 and 31
+  of the channel's command register and puts the channel on the list that line 26's handler (`0x15465c`) walks.
+  The spike's kick started the channel behind the firmware's back, so the channel was on no list, and line 26's
+  handler took the interrupt as spurious and re-initialised every channel: the loop it saw.
+- After that, the existing APB DMA model is right: the channel's end-of-block status bit 30 and interrupt line 26,
+  which is an FIQ on 1.2.1 (priority bits 26 and 27 set). Line 26's handler calls the channel's callback
+  (`0x154738`) and forces line 39, whose handler (`0x170f58`, then `0x17864c`) runs the completion and releases
+  the next block. Line 27's handler (`0x1545fc`) serves the other list and forces line 13.
+- The emulator drives GPIO A0 with a 60 Hz square wave. That A0 is the LCD's frame signal and its rate are guesses
+  (R at best): 1.2.1 only needs it to change. A player settles both.
+- Pixels are RGB565 with their two bytes swapped (as Rockbox's `RGB565SWAPPED`), and the controller's lines run
+  down the panel from its right edge; the spike's grey picture hid the first and got the second right.
+- The bridge has to clear bit 29 when a block is complete: 1.2.1 sets it again with `orr` for the next block.
+- The I2C device at `0x2a` is still not known. 1.2.1 addresses it now and then (`0x19f638`, data byte 4), gets no
+  acknowledgement and carries on.
+
 ## Video (5.5G)
 
 **Unchanged.** rainbow-emu reads `osos` at its dev offset plus `0x200`. On the 5.5G the image base is `0x800`: only

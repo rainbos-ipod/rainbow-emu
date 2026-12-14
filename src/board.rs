@@ -18,6 +18,7 @@ use crate::devices::i2s::I2s;
 use crate::devices::ide::Eide;
 use crate::devices::intcon::{IntCon, Lines};
 use crate::devices::lcd::MonoLcd;
+use crate::devices::lcd_color::ColorLcd;
 use crate::devices::memcon::{alias_sdram, Kind, MemCon};
 use crate::devices::misc::{CacheCon, CpuIdReg, DevCon, Evp, Mailbox, PpCon, Serial};
 use crate::devices::opto::{Button, Opto};
@@ -36,12 +37,14 @@ pub const RAM_FILL: u8 = b'-';
 
 /// Which iPod the board is. The 4G mono is the default; the mini 2G is the
 /// same board with a PP5022, a smaller panel on the same LCD controller and a
-/// WM8711 codec in place of the WM8975.
+/// WM8711 codec in place of the WM8975. The 4G Color (and Photo) is the 4G
+/// mono's board with a colour screen behind the LCD bridge at 0x70008a00.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Model {
     #[default]
     Mono4g,
     Mini2g,
+    Color4g,
 }
 
 impl Model {
@@ -49,6 +52,7 @@ impl Model {
         match s {
             "4g" | "4g-mono" => Some(Model::Mono4g),
             "mini2g" | "mini-2g" => Some(Model::Mini2g),
+            "color" | "4g-color" | "photo" => Some(Model::Color4g),
             _ => None,
         }
     }
@@ -57,13 +61,14 @@ impl Model {
         match self {
             Model::Mono4g => "4G mono",
             Model::Mini2g => "mini 2G",
+            Model::Color4g => "4G Color",
         }
     }
 
     /// The chip ID at 0x70000000, as its eight ASCII bytes.
     pub fn chip_id(self) -> &'static [u8; 8] {
         match self {
-            Model::Mono4g => b"PP5020D ",
+            Model::Mono4g | Model::Color4g => b"PP5020D ",
             Model::Mini2g => b"PP5022C ",
         }
     }
@@ -83,11 +88,13 @@ impl Model {
     }
 
     /// `boardHwSwInterfaceRev`. RetailOS checks the top half: 5 on the 4G
-    /// mono, 7 on the mini 2G (1.4.1's check is at 0x105bd8).
+    /// mono, 7 on the mini 2G (1.4.1's check is at 0x105bd8), 6 on the 4G
+    /// Color, where 0x60000 is the Color and 0x60004 the Photo (Rockbox).
     pub fn default_board_rev(self) -> u32 {
         match self {
             Model::Mono4g => 0x0005_0014,
             Model::Mini2g => 0x0007_0000,
+            Model::Color4g => 0x0006_0000,
         }
     }
 
@@ -95,16 +102,19 @@ impl Model {
         match self {
             Model::Mono4g => matches!(rev, 0x0005_0013 | 0x0005_0014),
             Model::Mini2g => rev >> 16 == 7,
+            Model::Color4g => rev >> 16 == 6,
         }
     }
 
     /// The panel's size in pixels, where screenshots crop the controller's
-    /// RAM to it: 138 by 110 on the mini 2G. `None` keeps the 4G mono's
+    /// RAM to it: 138 by 110 on the mini 2G, 220 by 176 on the 4G Color,
+    /// whose screen is its own frame. `None` keeps the 4G mono's
     /// screenshots as they were, the controller's 168-pixel rows.
     pub fn screen_size(self) -> Option<(usize, usize)> {
         match self {
             Model::Mono4g => None,
             Model::Mini2g => Some((138, 110)),
+            Model::Color4g => Some((crate::devices::lcd_color::WIDTH, crate::devices::lcd_color::HEIGHT)),
         }
     }
 }
@@ -131,6 +141,8 @@ pub struct Board {
     i2c: I2c,
     pub opto: Opto,
     pub lcd: MonoLcd,
+    /// The 4G Color's screen; unmapped on the other models.
+    pub lcd_color: ColorLcd,
     pub eide: Eide,
     firewire: Firewire,
     pub serial: [Serial; 2],
@@ -192,6 +204,8 @@ impl Power {
     }
 }
 
+/// The 4G Color's LCD frame signal.
+const GPIO_LCD_FRAME: usize = 0;
 const GPIO_HOLD: usize = 5;
 const GPIO_CHARGING: usize = 8;
 const GPIO_FIREWIRE_POWER: usize = 18;
@@ -229,7 +243,7 @@ impl Board {
         let mut i2c = I2c::new();
         i2c.attach(0x08, Box::new(Pcf50605::new(rtc_epoch)));
         match model {
-            Model::Mono4g => i2c.attach(0x1a, Box::new(Wm8975::new(codec.clone()))),
+            Model::Mono4g | Model::Color4g => i2c.attach(0x1a, Box::new(Wm8975::new(codec.clone()))),
             Model::Mini2g => i2c.attach(0x1a, Box::new(Wm8711::new(codec.clone()))),
         }
         let mut gpio = [GpioBlock::new("gpio-abcd"), GpioBlock::new("gpio-efgh"), GpioBlock::new("gpio-ijkl")];
@@ -260,6 +274,7 @@ impl Board {
             i2c,
             opto: Opto::new(),
             lcd: MonoLcd::new(),
+            lcd_color: ColorLcd::new(),
             eide: Eide::new(disk),
             firewire: Firewire::new(),
             serial: [Serial::default(), Serial::default()],
@@ -286,7 +301,13 @@ impl Board {
     /// driver output or screen position registers (the boot loader does, and
     /// rainbow-emu does not run it), and draws in the first 138 columns of
     /// the image and rows 0 to 109, which is Rockbox's unflipped mini setup.
+    /// On the 4G Color, each pixel's luma in four levels; `screen_rgb` has
+    /// its colours.
     pub fn screen(&self) -> (usize, usize, Vec<u8>) {
+        if let Some((w, h, rgb)) = self.screen_rgb() {
+            let px = rgb.chunks_exact(3).map(|p| ((p[0] as u32 * 77 + p[1] as u32 * 150 + p[2] as u32 * 29) >> 14) as u8).collect();
+            return (w, h, px);
+        }
         let (w, h, px) = self.lcd.lcd.render();
         let Some((sw, sh)) = self.model.screen_size() else {
             return (w, h, px);
@@ -294,6 +315,26 @@ impl Board {
         let (sw, sh) = (sw.min(w), sh.min(h));
         let px = px.chunks_exact(w).take(sh).flat_map(|row| &row[..sw]).copied().collect();
         (sw, sh, px)
+    }
+
+    /// The 4G Color's panel as 8-bit RGB triples, row-major. `None` on the
+    /// models with a mono screen.
+    pub fn screen_rgb(&self) -> Option<(usize, usize, Vec<u8>)> {
+        use crate::devices::lcd_color::{HEIGHT, WIDTH};
+        (self.model == Model::Color4g).then(|| (WIDTH, HEIGHT, self.lcd_color.render_rgb()))
+    }
+
+    /// Writes to whichever LCD the model has, for telling when a screen is drawn.
+    pub fn lcd_writes(&self) -> u64 {
+        self.lcd.writes + self.lcd_color.writes
+    }
+
+    /// Toggles the 4G Color's frame signal on GPIO A0 and schedules the next
+    /// change. 1.2.1 starts each block's DMA on a change of this pin.
+    pub fn lcd_frame(&mut self, ctx: &mut Ctx) {
+        self.lcd_color.frame_signal = !self.lcd_color.frame_signal;
+        self.gpio[0].set_input(GPIO_LCD_FRAME, self.lcd_color.frame_signal);
+        ctx.schedule(Event::LcdFrame, ctx.cycles + ctx.cycles_per_us * crate::devices::lcd_color::FRAME_SIGNAL_US);
     }
 
     /// Turns the click wheel by `clicks` of the 96 positions in a turn;
@@ -370,6 +411,7 @@ impl Board {
             0x7000_2800..=0x7000_28ff => D(&mut self.i2s, phys - 0x7000_2800),
             0x7000_2c00..=0x7000_2cff => D(&mut self.tv, phys - 0x7000_2c00),
             0x7000_3000..=0x7000_301f => D(&mut self.lcd, phys - 0x7000_3000),
+            0x7000_8a00..=0x7000_8bff if self.model == Model::Color4g => D(&mut self.lcd_color, phys - 0x7000_8a00),
             0x7000_6000..=0x7000_603f => D(&mut self.serial[0], phys - 0x7000_6000),
             0x7000_6040..=0x7000_607f => D(&mut self.serial[1], phys - 0x7000_6040),
             0x7000_a000..=0x7000_a03f => D(&mut self.pwm, phys - 0x7000_a000),
@@ -508,6 +550,9 @@ impl Board {
     pub fn tick_audio(&mut self, ctx: &mut Ctx) {
         self.i2s.tick(ctx);
         self.apb_dma.i2s_request = self.i2s.drq;
+        if self.model == Model::Color4g {
+            self.apb_dma.lcd_request = Some(self.lcd_color.drq());
+        }
         let Some(t) = self.apb_dma.next_transfer() else {
             return;
         };
