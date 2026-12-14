@@ -27,6 +27,9 @@ pub struct I2c {
     devices: Vec<(u8, Box<dyn I2cDevice>)>,
     txn: Txn,
     data: [u8; 4],
+    /// +0x20 to +0x3c, which the 3G's 2.3 sets up (`osos+0x125548`) and the
+    /// 4G's 3.1.1 never touches. They keep what is written.
+    extra: [u8; 8],
 }
 
 impl I2c {
@@ -35,6 +38,7 @@ impl I2c {
             devices: Vec::new(),
             txn: Txn::default(),
             data: [0; 4],
+            extra: [0; 8],
         }
     }
 
@@ -100,6 +104,7 @@ impl Dev for I2c {
             0x18 => self.data[3] as u32,
             // Transfers finish at once, so the busy bit (6) never shows.
             0x1c => 0,
+            0x20..=0x3c if off & 3 == 0 => self.extra[(off as usize - 0x20) / 4] as u32,
             _ => {
                 ctx.unimplemented("i2c", off, Access::Read);
                 0
@@ -137,6 +142,7 @@ impl Dev for I2c {
             0x10 => self.data[1] = val,
             0x14 => self.data[2] = val,
             0x18 => self.data[3] = val,
+            0x20..=0x3c if off & 3 == 0 => self.extra[(off as usize - 0x20) / 4] = val,
             _ => ctx.unimplemented("i2c", off, Access::Write),
         }
     }
@@ -171,6 +177,9 @@ pub struct Pcf50605 {
     bvmc: u8,
     gpoc1: u8,
     gpoc3: u8,
+    /// GPOC2, GPOC4 and GPOC5 (0x39, 0x3b and 0x3c), which the 3G's 2.3
+    /// writes.
+    gpoc_more: [u8; 3],
     adcc1: u8,
     adcc2: u8,
     acdc1: u8,
@@ -192,6 +201,7 @@ impl Pcf50605 {
             bvmc: 0,
             gpoc1: 0x04,
             gpoc3: 0,
+            gpoc_more: [0; 3],
             adcc1: 0,
             adcc2: 0,
             acdc1: 0,
@@ -254,6 +264,8 @@ impl Pcf50605 {
             0x34 => self.bvmc,
             0x38 => self.gpoc1,
             0x3a => self.gpoc3,
+            0x39 => self.gpoc_more[0],
+            0x3b | 0x3c => self.gpoc_more[(reg - 0x3a) as usize],
             _ => {
                 ctx.unimplemented("pcf50605", reg as u32, Access::Read);
                 0
@@ -279,6 +291,8 @@ impl Pcf50605 {
             0x34 => self.bvmc = data,
             0x38 => self.gpoc1 = data,
             0x3a => self.gpoc3 = data,
+            0x39 => self.gpoc_more[0] = data,
+            0x3b | 0x3c => self.gpoc_more[(reg - 0x3a) as usize] = data,
             _ => ctx.unimplemented("pcf50605", reg as u32, Access::Write),
         }
     }

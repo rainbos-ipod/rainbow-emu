@@ -8,7 +8,8 @@
 //! 4 x its start, V), the firmware partition image at block 63, and an empty
 //! FAT32 volume with 2048-byte sectors after it. The 5G's disk is the same
 //! in 512-byte blocks. [`for_video`] fits a disk made for the 4G, such as a
-//! testlib library, to either.
+//! testlib library, to either. The 3G's disk is laid out as the 5G's, in
+//! 512-byte blocks.
 
 /// The logical block size of the 5.5G's disk.
 pub const VIDEO_BLOCK: usize = 2048;

@@ -18,19 +18,20 @@ usage: rainbow-emu --firmware <file> [options]
                          rebuilt in 2048-byte ones
   --blank-disk-mib <n>   size of the blank disk (default 64); on the Video the blank
                          disk holds the firmware partition and an empty FAT32
-                         volume, and is at least 256
+                         volume, and is at least 256; on the 3G likewise, in
+                         512-byte blocks, at least 128
   --write-back           when the run ends, write the sectors the firmware wrote
                          into the --disk file
   --save-disk <file>     when the run ends, write the whole disk to <file>
   --disk-kind <kind>     what the drive reports in IDENTIFY: hdd (a Toshiba
                          MK2004GAL) or flash (an iFlash adapter) (default hdd)
   --model <model>        the iPod: 4g (the 4G mono), mini2g, color (the 4G Color
-                         and Photo), video (the 5.5G) or video5g (default 4g)
+                         and Photo), video (the 5.5G), video5g or 3g (default 4g)
   --board <rev>          the board revision: 0x50013 or 0x50014 on the 4G mono
                          (default 0x50014), 0x7xxxx on the mini 2G (default 0x70000),
                          0x6xxxx on the 4G Color (default 0x60000), 0xb0011 and up
                          on the 5.5G (default 0xb0011), below on the 5G (default
-                         0xb0005)
+                         0xb0005), 0x3xxxx on the 3G (default 0x30001)
   --policy-flags <n>     sysinfo's PolicyFlags word; bit 0 caps the volume as on EU
                          players (default: left as RAM's fill, which has bit 0 set)
   --power <source>       battery, firewire or usb (default battery)
@@ -204,6 +205,8 @@ fn run(a: Args) -> Result<(), String> {
         }
         None => match a.cfg.model.disk_block() {
             Some(block) => rainbow_emu::disk::video_blocks(&firmware, a.blank_mib.max(256) << 20, block)?,
+            // 2.3 needs a partition table and a FAT32 volume to get to its first screen.
+            None if a.cfg.model.pp5002() => rainbow_emu::disk::video_blocks(&firmware, a.blank_mib.max(128) << 20, 512)?,
             None => vec![0; a.blank_mib << 20],
         },
     };

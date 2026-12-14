@@ -36,7 +36,42 @@ pub struct I2s {
     /// at, as `headphone::Headphone::headphone` gives them.
     pub recording_gain: Vec<u32>,
     codec: headphone::Shared,
+    /// The PP5002's registers instead of the PP5020's: see `Pp5002`.
+    pp5002: Option<Pp5002>,
 }
+
+/// The PP5002's I2S output, as the 3G's 2.3 drives it (V, from the run, with
+/// Rockbox's `pp5002.h` for the names, R). Offsets are from 0xc0002400:
+///
+/// - +0x000: a clock and format register 2.3 sets for the sample rate
+///   (`osos+0x13908c`); it keeps what is written.
+/// - +0x100, `IISCONFIG`: bit 0 enables the output. 2.3 writes 0xd to start.
+/// - +0x11c, `IISFIFO_CFG`: the transmit FIFO's state in bits 0 to 3 (empty,
+///   at most a quarter full, at least three quarters full, full) and its free
+///   slots in bits 23 to 26; writing bit 16 empties it.
+/// - +0x120: interrupt enables, one for each state bit in bits 16 to 19.
+///   2.3 sets bit 17 (`osos+0x1257d0`) and takes the interrupt, line 5, as a
+///   FIQ on the COP.
+/// - +0x140, `IISFIFO_WR`: each write is one 16-bit sample, left then right,
+///   in the high half (2.3 writes words, V); a half-word write, as Rockbox
+///   makes, puts the same 16 bits on both halves of the bus. The FIFO holds
+///   16.
+///
+/// 2.3 starts the output on an edge of the word clock, which it reads on GPIO
+/// D6 (`osos+0x1258b8`); `pp5002::Gpio` provides it.
+#[derive(Default)]
+struct Pp5002 {
+    clock: u32,
+    config: u32,
+    fifo_cfg: u32,
+    irq_enable: u32,
+    /// A left sample waiting for its right one.
+    half: Option<u16>,
+    irq: bool,
+}
+
+const PP5002_SLOTS: usize = 16;
+const PP5002_CLEAR_TX: u32 = 1 << 16;
 
 impl I2s {
     /// The output, scaling its headphone recording by `codec`'s gain.
@@ -54,13 +89,97 @@ impl I2s {
             recording: None,
             recording_gain: Vec::new(),
             codec,
+            pp5002: None,
         };
         i2s.update_drq();
         i2s
     }
 
+    /// The PP5002's output, at 0xc0002400.
+    pub fn new_pp5002(codec: headphone::Shared) -> I2s {
+        I2s { pp5002: Some(Pp5002::default()), ..I2s::new(codec) }
+    }
+
+    /// The PP5002's transmit interrupt, line 5.
+    pub fn pp5002_irq(&self) -> bool {
+        self.pp5002.as_ref().is_some_and(|p| p.irq)
+    }
+
+    /// Whether a PP5002 output is playing, so virtual time must not skip.
+    pub fn pp5002_running(&self) -> bool {
+        self.pp5002.as_ref().is_some_and(|p| p.config & 1 != 0)
+    }
+
+    fn pp5002_slots(&self) -> usize {
+        let half = self.pp5002.as_ref().is_some_and(|p| p.half.is_some());
+        2 * self.fifo.len() + half as usize
+    }
+
+    fn pp5002_status(&self) -> u32 {
+        let used = self.pp5002_slots();
+        let free = (PP5002_SLOTS - used).min(15) as u32;
+        (used == 0) as u32
+            | ((used <= PP5002_SLOTS / 4) as u32) << 1
+            | ((used >= PP5002_SLOTS * 3 / 4) as u32) << 2
+            | ((used == PP5002_SLOTS) as u32) << 3
+            | free << 23
+    }
+
+    fn pp5002_update_irq(&mut self) {
+        let status = self.pp5002_status() & 0xf;
+        if let Some(p) = self.pp5002.as_mut() {
+            p.irq = status & (p.irq_enable >> 16) & 0xf != 0;
+        }
+    }
+
+    fn pp5002_r32(&mut self, ctx: &mut Ctx, off: u32) -> u32 {
+        let status = self.pp5002_status();
+        let p = self.pp5002.as_ref().unwrap();
+        match off {
+            0x000 => p.clock,
+            0x100 => p.config,
+            0x11c => (p.fifo_cfg & !0x0780_000f) | status,
+            0x120 => p.irq_enable,
+            _ => {
+                ctx.unimplemented("i2s", off, Access::Read);
+                0
+            }
+        }
+    }
+
+    fn pp5002_w32(&mut self, ctx: &mut Ctx, off: u32, val: u32) {
+        let p = self.pp5002.as_mut().unwrap();
+        match off {
+            0x000 => p.clock = val,
+            0x100 => p.config = val,
+            0x11c => {
+                p.fifo_cfg = val & !(PP5002_CLEAR_TX | 0x0780_000f);
+                if val & PP5002_CLEAR_TX != 0 {
+                    p.half = None;
+                    self.fifo.clear();
+                }
+            }
+            0x120 => p.irq_enable = val,
+            0x140 => {
+                let sample = (val >> 16) as u16;
+                match p.half.take() {
+                    None if self.fifo.len() < PP5002_SLOTS / 2 => p.half = Some(sample),
+                    Some(left) => self.fifo.push_back(left as u32 | (sample as u32) << 16),
+                    // A full FIFO drops the sample.
+                    None => {}
+                }
+            }
+            _ => ctx.unimplemented("i2s", off, Access::Write),
+        }
+        self.pp5002_update_irq();
+    }
+
     pub fn tick(&mut self, ctx: &Ctx) {
-        if self.control & CONTROL_FIFO1_TX == 0 || self.fifo.is_empty() {
+        let playing = match &self.pp5002 {
+            Some(p) => p.config & 1 != 0,
+            None => self.control & CONTROL_FIFO1_TX != 0,
+        };
+        if !playing || self.fifo.is_empty() {
             return;
         }
         let hz = ctx.cycles_per_us * 1_000_000;
@@ -86,6 +205,7 @@ impl I2s {
         }
         self.frames_played += n as u64;
         self.update_drq();
+        self.pp5002_update_irq();
     }
 
     /// Starts keeping what plays, unless it is kept already. Returns where
@@ -133,6 +253,9 @@ impl Dev for I2s {
     }
 
     fn r32(&mut self, ctx: &mut Ctx, off: u32) -> u32 {
+        if self.pp5002.is_some() {
+            return self.pp5002_r32(ctx, off);
+        }
         match off {
             0x00 => self.control,
             0x08 => self.timing,
@@ -145,6 +268,9 @@ impl Dev for I2s {
     }
 
     fn w32(&mut self, ctx: &mut Ctx, off: u32, val: u32) {
+        if self.pp5002.is_some() {
+            return self.pp5002_w32(ctx, off, val);
+        }
         match off {
             0x00 => {
                 self.control = val;
@@ -165,6 +291,30 @@ impl Dev for I2s {
                 }
                 self.update_drq();
             }
+            _ => ctx.unimplemented("i2s", off, Access::Write),
+        }
+    }
+
+    // 2.3 reads and writes the upper half of the PP5002's +0x120 on its own.
+    fn r16(&mut self, ctx: &mut Ctx, off: u32) -> u16 {
+        match (&self.pp5002, off & 3) {
+            (_, 0) => self.r32(ctx, off) as u16,
+            (Some(_), 2) => (self.r32(ctx, off - 2) >> 16) as u16,
+            _ => {
+                ctx.unimplemented("i2s", off, Access::Read);
+                0
+            }
+        }
+    }
+
+    fn w16(&mut self, ctx: &mut Ctx, off: u32, val: u16) {
+        match (&self.pp5002, off & 3) {
+            (Some(_), 0) if off == 0x140 => self.w32(ctx, off, (val as u32) << 16 | val as u32),
+            (Some(_), 2) => {
+                let old = self.r32(ctx, off - 2);
+                self.w32(ctx, off - 2, (old & 0xffff) | (val as u32) << 16);
+            }
+            (_, 0) => self.w32(ctx, off, val as u32),
             _ => ctx.unimplemented("i2s", off, Access::Write),
         }
     }

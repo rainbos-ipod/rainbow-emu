@@ -21,7 +21,8 @@ fn le32(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
 }
 
-/// Lists the images in a firmware partition image (format version 3).
+/// Lists the images in a firmware partition image (format version 3, or 2
+/// on the 3G).
 /// See http://www.ipodlinux.org/Firmware.html
 pub fn parse_firmware(fw: &[u8]) -> Result<Vec<Image>, String> {
     if fw.len() < 0x10c || &fw[0x100..0x104] != b"]ih[" {
@@ -29,7 +30,7 @@ pub fn parse_firmware(fw: &[u8]) -> Result<Vec<Image>, String> {
     }
     let dir = le32(fw, 0x104) as usize + 0x200;
     let version = u16::from_le_bytes([fw[0x10a], fw[0x10b]]);
-    if version != 3 {
+    if version != 3 && version != 2 {
         return Err(format!("firmware format version {version} is not supported"));
     }
     let mut images = Vec::new();
@@ -140,6 +141,9 @@ pub fn boot(
     board_rev: u32,
     policy_flags: Option<u32>,
 ) -> Result<(), String> {
+    if board.model.pp5002() {
+        return boot_pp5002(fw, board, cpu, cop, board_rev, policy_flags);
+    }
     let images = parse_firmware(fw)?;
     let os = images.iter().find(|i| &i.name == b"osos").ok_or("no osos image")?;
     let data = image_data(fw, os)?;
@@ -167,6 +171,48 @@ pub fn boot(
     Ok(())
 }
 
+/// The 3G's loader, as far as 2.3 shows it. In format version 2 an image's
+/// data starts at its `devOffset`, with no leading block (ticket 0174). `osos`
+/// loads at 0x28000000 and both cores enter at its first word, `b 0x188`, in
+/// supervisor mode with interrupts off: the reset code computes where it runs
+/// from the PC (`osos+0x194`), copies a stub to fast RAM that maps logical 0
+/// to SDRAM, and each core then tells itself apart by `PROCESSOR_ID`
+/// (`osos+0x23c`). 2.3 finds `sysinfo` through the same `'IsyS'` tag at
+/// 0x40017f18 as the 4G's 3.1.1 (`osos+0x126ef0`, which checks the core's ID
+/// first).
+fn boot_pp5002(
+    fw: &[u8],
+    board: &mut Board,
+    cpu: &mut Cpu,
+    cop: &mut Cpu,
+    board_rev: u32,
+    policy_flags: Option<u32>,
+) -> Result<(), String> {
+    use crate::board::Model;
+    let version = u16::from_le_bytes([fw[0x10a], fw[0x10b]]);
+    let images = parse_firmware(fw)?;
+    let os = images.iter().find(|i| &i.name == b"osos").ok_or("no osos image")?;
+    let start = os.dev_offset as usize + if version == 2 { 0 } else { 0x200 };
+    let data = fw.get(start..start + os.len as usize).ok_or("osos runs past the end of the file")?;
+    let base = crate::board::PP5002_SDRAM_BASE;
+    let at = os.addr.checked_sub(base).ok_or("osos does not load into SDRAM")? as usize;
+    board.sdram.get_mut(at..at + data.len()).ok_or("osos does not fit in SDRAM")?.copy_from_slice(data);
+    debug_assert_eq!(board.model, Model::G3);
+    board.eide.drive.irq_on_set_multiple = true;
+
+    *cpu = Cpu::new();
+    cpu.reg_set(Mode::User, reg::PC, os.addr + os.entry_offset);
+    cpu.reg_set(Mode::User, reg::CPSR, 0xd3);
+    *cop = *cpu;
+
+    let sysinfo = sysinfo(board_rev, policy_flags);
+    let iram = |a: u32| (a - IRAM_BASE) as usize;
+    board.iram[iram(SYSINFO_LOC)..iram(SYSINFO_LOC) + sysinfo.len()].copy_from_slice(&sysinfo);
+    board.iram[iram(SYSINFO_TAG)..iram(SYSINFO_TAG) + 4].copy_from_slice(b"IsyS");
+    board.iram[iram(SYSINFO_TAG) + 4..iram(SYSINFO_TAG) + 8].copy_from_slice(&SYSINFO_LOC.to_le_bytes());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,5 +228,38 @@ mod tests {
         assert_eq!(&flags[..plain.len()], &plain[..]);
         assert!(flags[plain.len()..POLICY_FLAGS_OFFSET].iter().all(|&b| b == crate::board::RAM_FILL));
         assert_eq!(&flags[POLICY_FLAGS_OFFSET..], &[0; 4]);
+    }
+
+    /// A format 2 firmware partition holding one `osos` for the 3G, its data
+    /// at its `devOffset` with no leading block, loading at 0x28000000:
+    /// 0x00 mov r0, #1; 0x04 ldr r1, =0x28001000; 0x08 str r0, [r1];
+    /// 0x0c b 0x0c.
+    fn format_2_firmware() -> Vec<u8> {
+        let code: [u32; 5] = [0xe3a0_0001, 0xe59f_1004, 0xe581_0000, 0xeaff_fffe, 0x2800_1000];
+        let mut fw = vec![0u8; 0x400];
+        fw[0x100..0x104].copy_from_slice(b"]ih[");
+        fw[0x10a..0x10c].copy_from_slice(&2u16.to_le_bytes());
+        let entry = |o: usize, v: u32, fw: &mut Vec<u8>| fw[0x200 + o..0x204 + o].copy_from_slice(&v.to_le_bytes());
+        entry(0, u32::from_be_bytes(*b"!ATA"), &mut fw);
+        entry(4, u32::from_be_bytes(*b"osos"), &mut fw);
+        entry(12, 0x300, &mut fw);
+        entry(16, 20, &mut fw);
+        entry(20, 0x2800_0000, &mut fw);
+        for (i, w) in code.iter().enumerate() {
+            fw[0x300 + 4 * i..0x304 + 4 * i].copy_from_slice(&w.to_le_bytes());
+        }
+        fw
+    }
+
+    #[test]
+    fn the_3g_loads_a_format_2_image_at_its_dev_offset_and_enters_at_its_first_word() {
+        use crate::board::Model;
+        use crate::system::{Config, System};
+        let mut sys = System::new(&Config::for_model(Model::G3), &format_2_firmware(), vec![0; 1 << 20]).unwrap();
+        sys.ctx.quiet = true;
+        sys.run(10, None);
+        assert_eq!(sys.board.sdram[0x1000], 1);
+        assert_eq!(sys.pc(crate::ctx::Core::Cpu), 0x2800_000c);
+        assert_eq!(&sys.board.iram[(SYSINFO_TAG - IRAM_BASE) as usize..][..4], b"IsyS");
     }
 }
