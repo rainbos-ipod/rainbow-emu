@@ -123,7 +123,7 @@ impl I2s {
 
     fn pp5002_status(&self) -> u32 {
         let used = self.pp5002_slots();
-        let free = (PP5002_SLOTS - used).min(15) as u32;
+        let free = PP5002_SLOTS.saturating_sub(used).min(15) as u32;
         (used == 0) as u32
             | ((used <= PP5002_SLOTS / 4) as u32) << 1
             | ((used >= PP5002_SLOTS * 3 / 4) as u32) << 2
@@ -132,6 +132,10 @@ impl I2s {
     }
 
     fn pp5002_update_irq(&mut self) {
+        // The PP5020's FIFO holds 16 frames, 32 PP5002 slots, so its status is not counted.
+        if self.pp5002.is_none() {
+            return;
+        }
         let status = self.pp5002_status() & 0xf;
         if let Some(p) = self.pp5002.as_mut() {
             p.irq = status & (p.irq_enable >> 16) & 0xf != 0;
