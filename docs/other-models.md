@@ -249,17 +249,28 @@ control, LCD, wheel, IDE, I2C and its devices, and the loader's hand-over.
 **Size.** 4 to 8 weeks: a second board in rainbow-emu that shares only the CPU, the stepping and scheduling,
 scripts, GDB and screenshots.
 
+**Since then.** Ticket 0246 added `--model 3g`; the README's "The 3G" section describes it. Corrections to the
+spike (V): the image base in format version 2 is 0, not `0x200`, so the spike read `osos` `0x200` bytes late, and
+its "first instruction" `mov pc, r0` is the word at `osos+0x200`. The real first word is `b 0x188`, and both cores
+enter there with no registers set; the reset code finds its own address from the PC. `0xcf004024` is the cache
+control register, not an interrupt controller; the interrupt controller is at `0xcf001000`, laid out as the
+PP5020's first bank. Beyond Rockbox's map, 2.3 needs a mailbox at `0xc8004000`, a FireWire link at `0x30000000`,
+the chip's version string in `PP_VER1` to `PP_VER4`, the I2S word clock on GPIO D6, and a partition table on the
+disk. It boots to its Language menu in 1.06 s and plays a tone library through the I2S output. Of the PP5002's
+blocks the 3G shares the timers, interrupt controller, memory controller, mailbox, LCD bridge, I2C and IDE
+controllers with the PP5020, so the size above was too high.
+
 ## Chips, screens and RAM at a glance
 
 | | 4G mono | mini 2G | 4G Color | Video 5.5G | 3G |
 | --- | --- | --- | --- | --- | --- |
 | Chip | PP5020 | PP5022 (fast RAM V, part R) | PP5020 (V) | PP5022C per siggifly's chip ID read (R) | PP5002 (R) |
 | Fast RAM | 96 KiB | 128 KiB (V) | 96 KiB (V) | 128 KiB (V) | 96 KiB (R) |
-| `'IsyS'` tag | `0x40017f18` | `0x4001ff18` (V) | `0x40017f18` (V) | `0x4001ff18` (V) | not reached |
+| `'IsyS'` tag | `0x40017f18` | `0x4001ff18` (V) | `0x40017f18` (V) | `0x4001ff18` (V) | `0x40017f18` (V, 0246) |
 | SDRAM | 32 MiB at `0x10000000` | 32 MiB, boots (V) | 32 MiB, boots (V) | 32 or 64 MiB (R) | 32 MiB at `0x28000000` (R) |
 | Screen | 160x128 mono, HD66753 behind `0x70003000` | 138x110 mono, same bridge (V) | 220x176 RGB565 through `0x70008a00` (V) | 320x240 through the BCM2722 (R) | 160x128 mono (R) |
 | Hardware revision | `0x5xxxx` | `0x7xxxx` (V) | `0x6xxxx` (V) | `0xbxxxx`, at `sysinfo + 0x84` (V) | `0x3xxxx` (R) |
-| Image base in the firmware file | `0x200` | `0x200` (V) | `0x200` (V) | `0x800` (V) | `0x200` (V) |
+| Image base in the firmware file | `0x200` | `0x200` (V) | `0x200` (V) | `0x800` (V) | 0, format version 2 (V, 0246) |
 
 ## siggifly/ipod-emulator and the BCM2722
 

@@ -80,6 +80,10 @@ pub struct Drive {
     dma_mode_set: bool,
     pub irq: bool,
     pub dmarq: bool,
+    /// Whether SET MULTIPLE MODE ends with an interrupt, as ATA says it
+    /// does. clicky's drive does not interrupt, and the 4G's 3.1.1 polls;
+    /// the 3G's 2.3 waits for the interrupt.
+    pub irq_on_set_multiple: bool,
 }
 
 impl Drive {
@@ -105,6 +109,7 @@ impl Drive {
             dma_mode_set: false,
             irq: false,
             dmarq: false,
+            irq_on_set_multiple: false,
         }
     }
 
@@ -346,7 +351,8 @@ impl Drive {
             0xca | 0xcb if self.dma_mode_set => self.start_write(ctx, true),
             0xc6 if self.sector_count <= 1 => {
                 self.multi_sect = self.sector_count;
-                done(self, false);
+                let irq = self.irq_on_set_multiple;
+                done(self, irq);
             }
             0xef => {
                 match self.feature {
@@ -365,6 +371,14 @@ impl Drive {
                 self.assert_irq();
             }
             0xe7 => self.status = (self.status & !(status::BSY | status::DRQ)) | status::DRDY,
+            // EXECUTE DEVICE DIAGNOSTIC, which the 3G's 2.3 sends: device 0
+            // passed, with an ATA device's signature.
+            0x90 => {
+                self.error = 0x01;
+                self.sector_count = 1;
+                self.lba[..3].copy_from_slice(&[1, 0, 0]);
+                done(self, true);
+            }
             0xe0 | 0x94 | 0x99 | 0xe6 => done(self, true),
             0x91 | 0xf8 => self.go_busy(Phase::Done),
             _ => {
@@ -440,6 +454,12 @@ const DMA_WRITABLE: u32 = DMA_START | DMA_READ | 0b11 << 6 | 0b111 << 16;
 pub struct Eide {
     timing: [u32; 8],
     config: u32,
+    /// The PP5002's `IDE_CFG_STATUS` (Rockbox's `pp5002.h`). Its bit 6 says
+    /// a register write has gone through, which here is always. Bit 4 is the
+    /// drive's interrupt: 2.3's handler checks it (`osos+0x128740`), and its
+    /// writes never set bits 4, 5 and 7 (`osos+0xdd550`), as if writing 1
+    /// cleared them.
+    cfg_status: u32,
     pub drive: Drive,
     dma_control: u32,
     dma_length: u32,
@@ -462,6 +482,7 @@ impl Eide {
         Eide {
             timing: [0; 8],
             config: 0,
+            cfg_status: 0,
             drive: Drive::new(image),
             dma_control: 0,
             dma_length: 0,
@@ -500,6 +521,7 @@ impl Dev for Eide {
         let d = &mut self.drive;
         match off {
             0x000..=0x01c => self.timing[(off / 4) as usize],
+            0x024 => (self.cfg_status & !0xb0) | 0x40 | (d.irq as u32) << 4,
             0x028 => (self.config & !0x18) | (d.irq as u32) << 3 | (d.irq as u32) << 4,
             0x1e0 => d.data_read16(ctx) as u32,
             0x1e4 => d.error as u32,
@@ -530,6 +552,12 @@ impl Dev for Eide {
         let d = &mut self.drive;
         match off {
             0x000..=0x01c => self.timing[(off / 4) as usize] = val,
+            0x024 => {
+                if val & 0x10 != 0 {
+                    d.irq = false;
+                }
+                self.cfg_status = val & !0xb0;
+            }
             0x028 => self.config = val,
             0x1e0 => d.data_write16(ctx, val as u16),
             0x1e4 => d.feature = val as u8,

@@ -32,9 +32,11 @@ pub enum Event {
     Usb = 4,
     /// The 4G Color's LCD controller changes its frame signal.
     LcdFrame = 5,
+    /// The 3G's touch wheel makes its next queued step.
+    Wheel = 6,
 }
 
-pub const EVENT_COUNT: usize = 6;
+pub const EVENT_COUNT: usize = 7;
 pub const NEVER: u64 = u64::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

@@ -53,6 +53,8 @@ pub enum Model {
     /// The iPod Video 5G: the same board as the 5.5G at an earlier
     /// revision, whose disk has 512-byte blocks.
     Video5g,
+    /// The iPod 3G: a PP5002, a board of its own; see `board/pp5002.rs`.
+    G3,
 }
 
 impl Model {
@@ -63,6 +65,7 @@ impl Model {
             "color" | "4g-color" | "photo" => Some(Model::Color4g),
             "video" | "video5.5g" | "video-5.5g" => Some(Model::Video),
             "video5g" | "video-5g" => Some(Model::Video5g),
+            "3g" => Some(Model::G3),
             _ => None,
         }
     }
@@ -74,6 +77,7 @@ impl Model {
             Model::Color4g => "4G Color",
             Model::Video => "Video 5.5G",
             Model::Video5g => "Video 5G",
+            Model::G3 => "3G",
         }
     }
 
@@ -99,6 +103,8 @@ impl Model {
         match self {
             Model::Mono4g | Model::Color4g => b"PP5020D ",
             Model::Mini2g | Model::Video | Model::Video5g => b"PP5022C ",
+            // The PP5002 has no chip ID register at 0x70000000.
+            Model::G3 => b"PP5002  ",
         }
     }
 
@@ -106,6 +112,11 @@ impl Model {
     /// handshake on bits 22 and 30 of 0x7000003c.
     pub fn pp5022(self) -> bool {
         matches!(self, Model::Mini2g | Model::Video | Model::Video5g)
+    }
+
+    /// A PP5002, with its own memory map: see `board/pp5002.rs`.
+    pub fn pp5002(self) -> bool {
+        self == Model::G3
     }
 
     pub fn iram_size(self) -> usize {
@@ -128,6 +139,8 @@ impl Model {
             Model::Video => 0x000b_0011,
             // A 5G's, per iPod5.5Firm's re/search-5g.md (a NOR dump).
             Model::Video5g => 0x000b_0005,
+            // Rockbox lists 0x3xxxx for the 3G.
+            Model::G3 => 0x0003_0001,
         }
     }
 
@@ -139,6 +152,7 @@ impl Model {
             // 1.3's switch at 0x2653a4 gives model type 3 for 0xb.
             Model::Video => rev >> 16 == 0xb && rev & 0xffff >= 0x11,
             Model::Video5g => rev >> 16 == 0xb && rev & 0xffff < 0x11,
+            Model::G3 => rev >> 16 == 3,
         }
     }
 
@@ -152,9 +166,13 @@ impl Model {
             Model::Mini2g => Some((138, 110)),
             Model::Color4g => Some((crate::devices::lcd_color::WIDTH, crate::devices::lcd_color::HEIGHT)),
             Model::Video | Model::Video5g => Some((320, 240)),
+            Model::G3 => Some(pp5002::SCREEN),
         }
     }
 }
+
+mod pp5002;
+pub use pp5002::SDRAM_BASE as PP5002_SDRAM_BASE;
 
 pub struct Board {
     pub model: Model,
@@ -200,6 +218,8 @@ pub struct Board {
     /// backlight's brightness; nothing is read back but a busy bit.
     video_c300: RegFile,
     pub usb: Usb,
+    /// The PP5002's own blocks, used on the 3G only.
+    pub pp5002: pp5002::Pp5002,
     unknown: Zero,
     pub trace: Option<Trace>,
     /// Watchpoints, by physical address. Instruction fetches never hit them.
@@ -299,7 +319,8 @@ impl Board {
         i2c.attach(0x08, Box::new(Pcf50605::new(rtc_epoch)));
         match model {
             Model::Mono4g | Model::Color4g => i2c.attach(0x1a, Box::new(Wm8975::new(codec.clone()))),
-            Model::Mini2g => i2c.attach(0x1a, Box::new(Wm8711::new(codec.clone()))),
+            // The 3G's WM8731 has the WM8711's registers and a line input.
+            Model::Mini2g | Model::G3 => i2c.attach(0x1a, Box::new(Wm8711::new(codec.clone()))),
             Model::Video | Model::Video5g => i2c.attach(0x1a, Box::new(Wm8758::new(codec.clone()))),
         }
         let mut gpio = [GpioBlock::new("gpio-abcd"), GpioBlock::new("gpio-efgh"), GpioBlock::new("gpio-ijkl")];
@@ -318,11 +339,15 @@ impl Board {
             sdram: vec![RAM_FILL; SDRAM_SIZE],
             iram: vec![RAM_FILL; model.iram_size()],
             flash: Flash::new(board_rev),
-            memcon: [MemCon::new(), MemCon::new()],
+            memcon: if model.pp5002() {
+                [MemCon::new_pp5002(), MemCon::new_pp5002()]
+            } else {
+                [MemCon::new(), MemCon::new()]
+            },
             cachecon: CacheCon::default(),
             evp: Evp::new(),
             cpuid: CpuIdReg,
-            cpucon: CpuCon::default(),
+            cpucon: if model.pp5002() { CpuCon::new_pp5002() } else { CpuCon::default() },
             mailbox: Mailbox::default(),
             intcon: IntCon::default(),
             timer1: CfgTimer::new("timer1", Event::Timer1),
@@ -343,12 +368,13 @@ impl Board {
             apb_dma: ApbDma::new(),
             video_dma: AhbDma::new(),
             bcm: Bcm2722::new(),
-            i2s: I2s::new(codec.clone()),
+            i2s: if model.pp5002() { I2s::new_pp5002(codec.clone()) } else { I2s::new(codec.clone()) },
             codec,
             tv: RegFile::new("tv-out?", 0x100),
             pwm: RegFile::new("pwm", 0x40),
             video_c300: RegFile::new("video-c300", 0x100),
             usb: Usb::new(),
+            pp5002: pp5002::Pp5002::new(power),
             unknown: Zero("unknown"),
             trace: None,
             watches: Vec::new(),
@@ -357,6 +383,9 @@ impl Board {
     }
 
     pub fn set_button(&mut self, button: Button, pressed: bool) {
+        if self.model.pp5002() {
+            return self.pp5002.set_button(button, pressed);
+        }
         self.opto.set_button(button, pressed);
     }
 
@@ -407,13 +436,21 @@ impl Board {
 
     /// Turns the click wheel by `clicks` of the 96 positions in a turn;
     /// positive is clockwise, which moves down a list.
+    /// On the 3G, `clicks` are steps of its touch wheel, also 96 a turn,
+    /// which reach the pins one at a time (`Event::Wheel`).
     pub fn turn_wheel(&mut self, clicks: i32) {
+        if self.model.pp5002() {
+            return self.pp5002.wheel.turn(clicks);
+        }
         self.opto.turn(clicks);
     }
 
     /// Puts USB power on the pins or takes it off: D3 high and the battery
     /// charging (B0 low) while the cable is in.
     pub fn set_usb_power(&mut self, on: bool) {
+        if self.model.pp5002() {
+            return;
+        }
         self.gpio[0].set_input(GPIO_USB_POWER, on);
         self.gpio[0].set_input(GPIO_CHARGING, !on);
         if self.model.is_video() {
@@ -429,12 +466,18 @@ impl Board {
 
     /// Hold reaches the firmware twice: on GPIO A5 and in the wheel's status.
     pub fn set_hold(&mut self, engaged: bool) {
+        if self.model.pp5002() {
+            return self.pp5002.set_hold(engaged);
+        }
         self.gpio[0].set_input(GPIO_HOLD, !engaged);
         self.opto.set_hold(engaged);
     }
 
     /// Interrupt sources currently asserting, per core.
     pub fn lines(&self) -> Lines {
+        if self.model.pp5002() {
+            return self.lines_pp5002();
+        }
         let shared = (self.timer1.irq as u64)
             | (self.timer2.irq as u64) << 1
             | (self.apb_dma.irq as u64) << 26
@@ -453,6 +496,9 @@ impl Board {
 
     fn route(&mut self, core: Core, phys: u32) -> Target<'_> {
         use Target::Dev as D;
+        if self.model.pp5002() {
+            return self.route_pp5002(core, phys);
+        }
         match phys {
             0x1000_0000..=0x11ff_ffff => Target::Sdram((phys - SDRAM_BASE) as usize),
             0x4000_0000..=0x4001_ffff if ((phys - IRAM_BASE) as usize) < self.iram.len() => {

@@ -282,6 +282,9 @@ impl System {
         }
 
         self.board.tick_audio(&mut self.ctx);
+        if self.board.pp5002.wheel.pending() && self.ctx.deadline(Event::Wheel) == NEVER {
+            self.ctx.schedule(Event::Wheel, self.ctx.cycles + 1);
+        }
 
         self.steps += 1;
         self.ctx.cycles += 1;
@@ -298,7 +301,8 @@ impl System {
             let idle = !self.board.eide.drive.dmarq
                 && !self.drive_busy()
                 && !self.board.apb_dma.busy()
-                && !self.board.video_dma.busy();
+                && !self.board.video_dma.busy()
+                && !self.board.i2s.pp5002_running();
             if idle {
                 let next = self.ctx.next_deadline();
                 if next == NEVER {
@@ -362,6 +366,9 @@ impl System {
             }
             if self.ctx.deadline(Event::LcdFrame) <= self.ctx.cycles {
                 self.board.lcd_frame(&mut self.ctx);
+            }
+            if self.ctx.deadline(Event::Wheel) <= self.ctx.cycles {
+                self.board.wheel_step(&mut self.ctx);
             }
             if self.ctx.deadline(Event::WakeCpu) <= self.ctx.cycles {
                 self.ctx.cancel(Event::WakeCpu);

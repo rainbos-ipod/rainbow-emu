@@ -27,6 +27,9 @@ pub struct MemCon {
     cache_status: Vec<u32>,
     cache_mask: u32,
     cache_control: u32,
+    /// The PP5002 has four mappings and its cache mask and operation at
+    /// +0xf020 and +0xf024 (Rockbox's `pp5002.h`).
+    pp5002: bool,
 }
 
 impl MemCon {
@@ -37,6 +40,19 @@ impl MemCon {
             cache_status: vec![0; 0x2000],
             cache_mask: 0,
             cache_control: 0,
+            pp5002: false,
+        }
+    }
+
+    pub fn new_pp5002() -> MemCon {
+        MemCon { pp5002: true, ..MemCon::new() }
+    }
+
+    fn pp5002_cache_reg(&mut self, off: u32) -> Option<&mut u32> {
+        match (self.pp5002, off) {
+            (true, 0xf020) => Some(&mut self.cache_mask),
+            (true, 0xf024) => Some(&mut self.cache_control),
+            _ => None,
         }
     }
 
@@ -77,6 +93,9 @@ impl Dev for MemCon {
     }
 
     fn r32(&mut self, ctx: &mut Ctx, off: u32) -> u32 {
+        if let Some(r) = self.pp5002_cache_reg(off) {
+            return *r;
+        }
         match off {
             0x0000..=0x1fff => self.cache_data[off as usize],
             0x4000..=0x5fff => self.cache_status[(off - 0x4000) as usize],
@@ -93,6 +112,10 @@ impl Dev for MemCon {
     }
 
     fn w32(&mut self, ctx: &mut Ctx, off: u32, val: u32) {
+        if let Some(r) = self.pp5002_cache_reg(off) {
+            *r = val;
+            return;
+        }
         match off {
             0x0000..=0x1fff => self.cache_data[off as usize] = val,
             0x4000..=0x5fff => self.cache_status[(off - 0x4000) as usize] = val,

@@ -35,6 +35,11 @@ pub const VIDEO5G_FIRMWARE: Input = Input {
            or the same file, Firmware-20.6.3, from iPod_20.1.3.ipsw",
 };
 
+pub const G3_FIRMWARE: Input = Input {
+    var: "RAINBOW_3G_FIRMWARE",
+    what: "your own copy of the 3G's firmware partition image, Firmware-2.2.3 from iPod_2.2.3.ipsw",
+};
+
 pub const LIBRARY: Input =
     Input { var: "RAINBOW_LIBRARY", what: "a disk image made with `testlib --tracks 100 --audio`" };
 

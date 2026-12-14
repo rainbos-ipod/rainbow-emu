@@ -19,6 +19,7 @@ pub mod lcd_color;
 pub mod memcon;
 pub mod misc;
 pub mod opto;
+pub mod pp5002;
 pub mod timers;
 pub mod usb;
 pub mod headphone;

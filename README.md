@@ -6,7 +6,8 @@ every time. It also emulates the iPod mini 2nd generation (PP5022), which boots 
 `--model mini2g`, and the iPod 4G Color and Photo (PP5020 with a colour screen), which boot their RetailOS 1.2.1
 with `--model color`; see [The mini 2G](#the-mini-2g) and [The 4G Color](#the-4g-color). It boots the iPod Video
 5.5G's and 5G's RetailOS 1.3 to its menus with `--model video` and `--model video5g`, drawing through a model of
-the Broadcom screen chip; see [The Video](#the-video). Use it to develop or study 4G firmware without an iPod: drive the click wheel from a script, take
+the Broadcom screen chip; see [The Video](#the-video). It boots the iPod 3G's RetailOS 2.3 on its older PP5002 with
+`--model 3g`; see [The 3G](#the-3g). Use it to develop or study 4G firmware without an iPod: drive the click wheel from a script, take
 screenshots, record the audio, read memory, plug in a USB cable, or debug with GDB.
 
 rainbow-emu ships no Apple firmware. You download Apple's file yourself, as below.
@@ -33,8 +34,8 @@ needs nothing from RainbOS.
 The PP5020 and its devices follow [clicky](https://github.com/daniel5151/clicky), which is the reference for how
 the hardware behaves. Where rainbow-emu departs from clicky:
 
-- **The 4G mono**, both board revisions, **the mini 2G**, **the 4G Color** and **the Video 5.5G and 5G**. The 4G
-  mono is the default.
+- **The 4G mono**, both board revisions, **the mini 2G**, **the 4G Color**, **the Video 5.5G and 5G** and **the
+  3G** (PP5002). The 4G mono is the default.
 - **One thread and a cycle-counted clock.** One step runs one instruction on each running core and advances
   virtual time by one cycle; `--cycles-per-us` sets how many cycles make a microsecond (default 80). Timers, the
   RTC and the PCF50605's clock run on that clock, so two runs with the same inputs are identical. When both cores
@@ -84,8 +85,8 @@ new file instead. A 3.1.1 disk with music on it needs an iTunes database; the Ra
 
 | Option | What it sets |
 |---|---|
-| `--model 4g\|mini2g\|color` | Which iPod (default `4g`, the 4G mono); see [The mini 2G](#the-mini-2g) and [The 4G Color](#the-4g-color) |
-| `--board 0x50013\|0x50014` | The board revision the boot loader reports (default `0x50014`; `0x70000` with `--model mini2g`, `0x60000` with `--model color`) |
+| `--model 4g\|mini2g\|color\|video\|video5g\|3g` | Which iPod (default `4g`, the 4G mono); see [The mini 2G](#the-mini-2g), [The 4G Color](#the-4g-color), [The Video](#the-video) and [The 3G](#the-3g) |
+| `--board 0x50013\|0x50014` | The board revision the boot loader reports (default `0x50014`; `0x70000` with `--model mini2g`, `0x60000` with `--model color`, `0x30001` with `--model 3g`) |
 | `--policy-flags <n>` | The `PolicyFlags` word at `sysinfo + 0x138`, which 3.1.1 reads at `0x799e8`: bit 0 caps the volume at 216 of 256, as on players sold in the EU. Without it the word is RAM's fill, `0x2d2d2d2d`, so 3.1.1 runs as an EU player; `--policy-flags 0` runs it as most players |
 | `--power battery\|firewire\|usb` | What the firmware sees on the power pins (default `battery`). On FireWire or USB power, 3.1.1 left alone for about a minute of virtual time shows the full-screen "Charging" battery. `usb` is a charger; to plug into a computer, see [USB](#usb) |
 | `--disk-kind hdd\|flash` | What the drive reports in IDENTIFY. `hdd` is the stock Toshiba MK2004GAL (rotation rate not reported); `flash` is an iFlash SD adapter (non-rotating). Both report the same geometry and capacity |
@@ -296,6 +297,7 @@ unless it is set:
 | `RAINBOW_COLOR_FIRMWARE` | Your own `Firmware-11.4.2.1`; see [The 4G Color](#the-4g-color) |
 | `RAINBOW_VIDEO_FIRMWARE` | Your own `Firmware-25.6.3`; see [The Video](#the-video) |
 | `RAINBOW_VIDEO5G_FIRMWARE` | Your own `Firmware-13.6.3` (or `Firmware-20.6.3`, the same file); see [The Video](#the-video) |
+| `RAINBOW_3G_FIRMWARE` | Your own `Firmware-2.2.3`; see [The 3G](#the-3g) |
 
 ```sh
 testlib --tracks 100 --audio --out lib100-audio.img
@@ -334,7 +336,15 @@ RAINBOW_FIRMWARE=Firmware-4.3.1.1 RAINBOW_LIBRARY=lib100-audio.img RAINBOW_TONE_
   checks the WM8758's headphone gain. Screens are saved under `target/tmp/video`, `video-5g` and their `-tone`
   folders.
 
-The firmware tests take about 50 s together on an M-series Mac, and the Video's four about 25 s more.
+- `tests/g3.rs` (3G firmware) boots 2.3 on a disk with its firmware partition and an empty FAT32 volume to the
+  Language menu, checks that screenshots are 160 by 128, presses Select to the main menu, turns the touch wheel to
+  Settings, opens it and goes back with Menu, checks that Hold keeps the wheel from moving the list, and checks the
+  highlighted row, the hashes of four screens (saved under `target/tmp/3g`) and that 2.3 made no access the
+  emulator does not model. With the tone library too, it starts Shuffle Songs and checks the I2S recording as
+  `tests/wav.rs` does.
+
+The firmware tests take about 50 s together on an M-series Mac, the Video's four about 25 s more and the 3G's two
+about 12 s.
 
 ## The mini 2G
 
@@ -506,6 +516,69 @@ and four of which its start-up code at `0x1244` stops; its
 status clears on read and it interrupts on line 27. A block moves when it is done, one microsecond per 32 bytes
 after it starts.
 
+## The 3G
+
+`--model 3g` makes the board an iPod 3rd generation: a PP5002, the chip before the PP5020, with a 160 by 128 mono
+screen, a touch wheel and touch buttons. Its restore image is `iPod_2.2.3.ipsw`, holding `Firmware-2.2.3`,
+RetailOS 2.3:
+
+```sh
+curl -O https://secure-appldnld.apple.com/iPod/SBML/osx/bundles/061-2687.20060912.IPwdC/iPod_2.2.3.ipsw
+unzip iPod_2.2.3.ipsw Firmware-2.2.3
+target/release/rainbow-emu --model 3g --firmware Firmware-2.2.3 --until-screen --quiet-steps 200000 \
+    --screenshot 3g.png
+```
+
+2.3 draws its first-boot Language menu after 84,922,368 steps, 1.06 s of virtual time. Select opens the main menu,
+titled "iPod", with Music, Extras, Settings, Shuffle Songs and Backlight. Scripts, the wheel, Hold, disks made with
+testlib, `--wav`, the codec log and GDB work as on the 4G mono; USB does not (see below). 2.3 reads testlib's
+database: Shuffle Songs plays a tone library's songs, and the I2S recording holds the tone. `examples/pc_trail.rs`
+prints the last PCs each core ran before a stop, which is how most of the board below was found.
+
+**The disk.** 2.3 reads the partition table and does not get to a screen without one. Without `--disk` the emulator
+builds the disk a restored Windows-formatted 3G holds, as for the 5G (`src/disk.rs`): an MBR, the firmware image
+at block 63 and an empty FAT32 volume, 128 MiB in all, in 512-byte blocks.
+
+**The loader.** The firmware file is format version 2: an image's data starts at its `devOffset`, with no leading
+block, and `osos` loads at `0x28000000`. Both cores start at its first word, `b 0x188`. The reset code works out
+where it runs from the PC, copies a stub to `0x40010000` that maps logical 0 to SDRAM (`0x3b00` to `0xf000f008`,
+`0x28003f84` to `0xf000f00c`) and jumps to `0x23c`, where each core tells itself apart by its ID. 2.3 finds
+`sysinfo` through the same `'IsyS'` record at `0x40017f18` as 3.1.1, and asks for a reset with revision `0`,
+`0x10000` or `0x20000`; Rockbox's `0x3xxxx` boots.
+
+**The board.** `src/board/pp5002.rs` routes the PP5002's addresses and `src/devices/pp5002.rs` holds the blocks the
+PP5020 does not have. Names are Rockbox's `pp5002.h` (R); behaviour is what 2.3 was seen to need (V):
+
+| Block | Address | Notes |
+|---|---|---|
+| SDRAM | `0x28000000`, 32 MiB | Repeats up to `0x2fffffff`: 2.3 reads its start-up table through `0x2cxxxxxx` |
+| Fast RAM | `0x40000000`, 96 KiB | |
+| Memory controller | `0xf000f000` | The PP5020's, with four windows and the cache mask and operation at `+0xf020` and `+0xf024` |
+| CPU ID | `0xc4000000` | `0x55555555` on the CPU, `0xaaaaaaaa` on the COP |
+| Mailbox | `0xc8004000` | The PP5020's. A write to the CPU's queue interrupts it on line 18, where 2.3's dispatcher reads the queue |
+| GPIO | `0xcf000000` | Four ports; the interrupt registers are status, enable, level, clear. A: Next, Select, Play, Previous, Menu, Hold (all active low) and the wheel's two quadrature bits. C4 low is FireWire power. D6 is the I2S word clock, 44.1 kHz |
+| Interrupt controller | `0xcf001000` | The PP5020's first bank. Modelled sources: IDE 1, I2S 5, timers 11 and 12, GPIO 14, mailbox 18 |
+| Timers, microsecond counter | `0xcf001100` | The PP5020's |
+| System registers | `0xcf004000` | Keep what is written. `PP_VER4` to `PP_VER1` read "PP5002D ", which picks 2.3's fast RAM overlays and clock set-up; the 3G's real part is assumed |
+| Processor control | `0xcf004050` | `PROC_STAT`, `CPU_CTL`, `COP_CTL`: 0xca sleeps a core until an interrupt or a write of 0xce |
+| Device control | `0xcf005000` | Keeps what is written; bit 2 of `DEV_RS` resets. The clocks start as Rockbox's 24 MHz set-up: 2.3 divides by `PLL_DIV` |
+| LCD bridge and HD66753 | `0xc0001000` | The PP5020's. 2.3 draws in columns 0 to 159 and rows 0 to 127, which screenshots keep |
+| I2S output | `0xc0002400` | A 16-slot FIFO, one sample a slot in the high half of the word, at 44.1 kHz; the interrupt when at most a quarter full, which 2.3 takes as a FIQ on the COP |
+| IDE controller and drive | `0xc0003000` | The PP5020's, with `IDE_CFG_STATUS` at `+0x24`: bit 6 always set, bit 4 the drive's interrupt. SET MULTIPLE MODE ends with an interrupt, which 2.3 waits for |
+| Serial ports | `0xc0006000`, `0xc0006040` | 16550-style. 2.3 clicks the piezo by writing `0xaa` to the second while the transmitter is empty, so each byte takes ten bit times at an assumed 1.8432 MHz clock |
+| I2C with PCF50605 and WM8731 | `0xc0008000` | The PP5020's controller with `+0x20` to `+0x3c` kept. The WM8731 is the WM8711 model |
+| FireWire link | `0x30000000` | Byte registers a half-word apart. A PHY register read finishes at once with 0, as with no cable |
+
+**The touch wheel.** `turn` steps are quadrature steps, 96 a turn; each reaches the pins on its own, 6 ms apart, so
+2.3 sees every one. 2.3 moves a row every six steps while the wheel keeps moving, and needed eight for the first row
+after a pause in `tests/g3.rs`.
+
+**Not modelled, or not known.** USB (2.3 has the address of a USB block at `0xc0005000` but did not touch it in
+these runs, and `usb plug` does nothing on the 3G), the FireWire bus, the piezo's sound, the codec's effect on the sound, the cache. The clock register at `0xc0002400` keeps what
+is written and does not change the rate. At about 14 s, after the disk spins down, 2.3 reads `0xa841e5fc` once
+from its kernel (`0xba0`) with an object number of `0x2a000051`; why is not known. The PP5002's real version
+string, revision and clock values need a player.
+
 ## What is modelled
 
 | Block | Address | Notes |
@@ -533,6 +606,8 @@ after it starts.
 | BCM2722 | `0x30000000` | The Video only; see [The BCM2722](#the-bcm2722) |
 | PWM | | Registers that keep what is written |
 | Flash ROM | `0x00000000` | The two words RetailOS reads, as clicky's simulated mode answers them |
+
+The 3G's PP5002 has its own map; see [The 3G](#the-3g).
 
 The boot ROM and Apple's flash loader are not emulated. `src/hle.rs` does what the loader leaves behind: it copies
 `osos` to SDRAM, starts both cores at its entry point in supervisor mode, writes the `sysinfo` record at
