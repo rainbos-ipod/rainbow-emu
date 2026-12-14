@@ -289,11 +289,14 @@ Two examples build on it:
 ## Tests
 
 ```sh
-cargo test --release
+cargo test
 ```
 
-The unit tests need nothing. The tests in `tests/` run Apple's firmware and skip, naming the variable they need,
-unless it is set:
+The unit tests need nothing. The tests in `tests/` run Apple's firmware and skip unless the variables they need are
+set. A skipped test still reports `ok`, and prints a line `SKIPPED: <test> needs ...` naming each missing variable.
+Set `RAINBOW_REQUIRE_INPUTS=1` to make a missing input fail the test instead, naming the variable. The test profile
+builds at opt-level 3 with overflow checks on, so plain `cargo test` is fast enough and catches arithmetic overflow
+that `--release` hides.
 
 | Variable | What it points at |
 |---|---|
@@ -309,8 +312,11 @@ unless it is set:
 ```sh
 testlib --tracks 100 --audio --out lib100-audio.img
 testlib --tracks 100 --tone 441 --out tone441.img
-RAINBOW_FIRMWARE=Firmware-4.3.1.1 RAINBOW_LIBRARY=lib100-audio.img RAINBOW_TONE_LIBRARY=tone441.img \
-    cargo test --release
+RAINBOW_REQUIRE_INPUTS=1 RAINBOW_FIRMWARE=Firmware-4.3.1.1 \
+    RAINBOW_LIBRARY=lib100-audio.img RAINBOW_TONE_LIBRARY=tone441.img \
+    RAINBOW_MINI2G_FIRMWARE=Firmware-7.2.6.1 RAINBOW_COLOR_FIRMWARE=Firmware-11.4.2.1 \
+    RAINBOW_VIDEO_FIRMWARE=Firmware-25.6.3 RAINBOW_VIDEO5G_FIRMWARE=Firmware-13.6.3 \
+    RAINBOW_3G_FIRMWARE=Firmware-2.2.3 cargo test
 ```
 
 - `tests/boot.rs` (firmware) boots to the first screen twice and checks that the traces and screens are identical
