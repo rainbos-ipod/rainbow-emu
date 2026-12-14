@@ -189,8 +189,9 @@ fn boot_pp5002(
     policy_flags: Option<u32>,
 ) -> Result<(), String> {
     use crate::board::Model;
-    let version = u16::from_le_bytes([fw[0x10a], fw[0x10b]]);
+    // parse_firmware checks the header is there before the version is read.
     let images = parse_firmware(fw)?;
+    let version = u16::from_le_bytes([fw[0x10a], fw[0x10b]]);
     let os = images.iter().find(|i| &i.name == b"osos").ok_or("no osos image")?;
     let start = os.dev_offset as usize + if version == 2 { 0 } else { 0x200 };
     let data = fw.get(start..start + os.len as usize).ok_or("osos runs past the end of the file")?;
@@ -249,6 +250,16 @@ mod tests {
             fw[0x300 + 4 * i..0x304 + 4 * i].copy_from_slice(&w.to_le_bytes());
         }
         fw
+    }
+
+    #[test]
+    fn a_short_firmware_file_is_an_error_on_the_3g_not_a_panic() {
+        use crate::board::Model;
+        use crate::system::{Config, System};
+        for len in [0, 0x10a, 0x10b] {
+            let fw = vec![0u8; len];
+            assert!(System::new(&Config::for_model(Model::G3), &fw, vec![0; 1 << 20]).is_err(), "{len} bytes");
+        }
     }
 
     #[test]
