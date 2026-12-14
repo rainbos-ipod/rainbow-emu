@@ -1,8 +1,9 @@
 //! The I2S controller's output side. Its 16-slot FIFO drains one frame per
-//! sample period of virtual time at 44.1 kHz, as in clicky, and asks APB DMA
-//! for more when enough slots are free. The samples are counted, and kept
-//! while `recording` is set, each with the codec's headphone gain as it
-//! played, for the headphone recording.
+//! sample period of virtual time, as in clicky, at the rate the codec is set
+//! to (44.1 kHz unless a codec model sets another), and asks APB DMA for more
+//! when enough slots are free. The samples are counted, and kept while
+//! `recording` is set, each with the codec's headphone gain as it played, for
+//! the headphone recording, and with the rate it played at, for the WAVs.
 
 use std::collections::VecDeque;
 
@@ -11,7 +12,6 @@ use crate::devices::headphone;
 use crate::devices::Dev;
 
 const FIFO_SLOTS: usize = 16;
-pub const SAMPLE_RATE: u64 = 44_100;
 
 const CONTROL_RESET: u32 = 1 << 31;
 const CONTROL_FIFO1_TX: u32 = 1 << 29;
@@ -26,6 +26,8 @@ pub struct I2s {
     /// Cycle the drain clock counts from, and frames drained since then.
     drain_epoch: u64,
     drained_since_epoch: u64,
+    /// The rate the drain clock counts at, the codec's.
+    rate: u32,
     /// The DMA request line: enough slots are free.
     pub drq: bool,
     /// Frames the FIFO has played out since start-up.
@@ -35,6 +37,8 @@ pub struct I2s {
     /// For each frame in `recording`, the headphone gain registers it played
     /// at, as `headphone::Headphone::headphone` gives them.
     pub recording_gain: Vec<u32>,
+    /// Where in `recording` each rate starts: the frame and the rate.
+    recording_rate: Vec<(usize, u32)>,
     codec: headphone::Shared,
     /// The PP5002's registers instead of the PP5020's: see `Pp5002`.
     pp5002: Option<Pp5002>,
@@ -84,10 +88,12 @@ impl I2s {
             fifo: VecDeque::with_capacity(FIFO_SLOTS),
             drain_epoch: 0,
             drained_since_epoch: 0,
+            rate: headphone::DEFAULT_RATE,
             drq: false,
             frames_played: 0,
             recording: None,
             recording_gain: Vec::new(),
+            recording_rate: Vec::new(),
             codec,
             pp5002: None,
         };
@@ -117,7 +123,7 @@ impl I2s {
 
     fn pp5002_status(&self) -> u32 {
         let used = self.pp5002_slots();
-        let free = (PP5002_SLOTS - used).min(15) as u32;
+        let free = PP5002_SLOTS.saturating_sub(used).min(15) as u32;
         (used == 0) as u32
             | ((used <= PP5002_SLOTS / 4) as u32) << 1
             | ((used >= PP5002_SLOTS * 3 / 4) as u32) << 2
@@ -126,6 +132,10 @@ impl I2s {
     }
 
     fn pp5002_update_irq(&mut self) {
+        // The PP5020's FIFO holds 16 frames, 32 PP5002 slots, so its status is not counted.
+        if self.pp5002.is_none() {
+            return;
+        }
         let status = self.pp5002_status() & 0xf;
         if let Some(p) = self.pp5002.as_mut() {
             p.irq = status & (p.irq_enable >> 16) & 0xf != 0;
@@ -175,6 +185,13 @@ impl I2s {
     }
 
     pub fn tick(&mut self, ctx: &Ctx) {
+        let rate = self.codec.borrow().rate();
+        if rate != self.rate {
+            // The clock counts at the new rate from now.
+            self.rate = rate;
+            self.drain_epoch = ctx.cycles;
+            self.drained_since_epoch = 0;
+        }
         let playing = match &self.pp5002 {
             Some(p) => p.config & 1 != 0,
             None => self.control & CONTROL_FIFO1_TX != 0,
@@ -183,7 +200,7 @@ impl I2s {
             return;
         }
         let hz = ctx.cycles_per_us * 1_000_000;
-        let due = (ctx.cycles - self.drain_epoch) * SAMPLE_RATE / hz - self.drained_since_epoch;
+        let due = (ctx.cycles - self.drain_epoch) * self.rate as u64 / hz - self.drained_since_epoch;
         if due == 0 {
             return;
         }
@@ -198,6 +215,13 @@ impl I2s {
         let played = self.fifo.drain(..n);
         match &mut self.recording {
             Some(r) => {
+                if r.is_empty() {
+                    // `recording` may have been set anew without `start_recording`.
+                    self.recording_rate.clear();
+                }
+                if self.recording_rate.last().is_none_or(|&(_, hz)| hz != self.rate) {
+                    self.recording_rate.push((r.len(), self.rate));
+                }
                 r.extend(played);
                 self.recording_gain.resize(r.len(), self.codec.borrow().headphone());
             }
@@ -216,24 +240,44 @@ impl I2s {
         }
         self.recording = Some(Vec::new());
         self.recording_gain.clear();
+        self.recording_rate.clear();
         (0, true)
     }
 
     pub fn stop_recording(&mut self) {
         self.recording = None;
         self.recording_gain.clear();
+        self.recording_rate.clear();
     }
 
-    /// A WAV of what was recorded, at the rate the FIFO plays.
-    pub fn recording_wav(&self) -> Option<Vec<u8>> {
-        self.recording.as_ref().map(|r| crate::wav::encode(r, SAMPLE_RATE as u32))
+    /// The rate for a WAV of the recording from frame `start` on: the rate
+    /// most of its frames played at, or the codec's now if it has none. A WAV
+    /// has one rate, so frames that played at another play too fast or slow
+    /// in it.
+    pub fn recording_rate(&self, start: usize) -> u32 {
+        let end = self.recording.as_ref().map_or(0, Vec::len);
+        let mut best = (0, self.rate);
+        for (i, &(from, hz)) in self.recording_rate.iter().enumerate() {
+            let to = self.recording_rate.get(i + 1).map_or(end, |&(f, _)| f);
+            let n = to.saturating_sub(from.max(start));
+            if n > best.0 {
+                best = (n, hz);
+            }
+        }
+        best.1
+    }
+
+    /// A 16-bit WAV of the recording from frame `start` on, at `recording_rate`.
+    pub fn recording_wav(&self, start: usize) -> Option<Vec<u8>> {
+        let r = self.recording.as_ref()?;
+        Some(crate::wav::encode(&r[start..], self.recording_rate(start)))
     }
 
     /// A WAV of what the headphones got from the recording from frame
     /// `start` on: each sample scaled by the headphone gain it played at.
     pub fn headphone_wav(&self, start: usize) -> Option<Vec<u8>> {
         let r = self.recording.as_ref()?;
-        Some(crate::wav::encode_headphone(&r[start..], &self.recording_gain[start..], SAMPLE_RATE as u32))
+        Some(crate::wav::encode_headphone(&r[start..], &self.recording_gain[start..], self.recording_rate(start)))
     }
 
     fn update_drq(&mut self) {
@@ -317,5 +361,47 @@ impl Dev for I2s {
             (_, 0) => self.w32(ctx, off, val as u32),
             _ => ctx.unimplemented("i2s", off, Access::Write),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plays `frames` frames, a FIFO's worth at a time, ticking every microsecond. Returns the microseconds taken.
+    fn play(i2s: &mut I2s, ctx: &mut Ctx, frames: u32) -> u64 {
+        let start = ctx.cycles;
+        let mut sent = 0;
+        while i2s.frames_played < frames as u64 || sent < frames {
+            while sent < frames && i2s.fifo.len() < FIFO_SLOTS {
+                i2s.w32(ctx, 0x40, sent);
+                sent += 1;
+            }
+            ctx.cycles += ctx.cycles_per_us;
+            i2s.tick(ctx);
+        }
+        (ctx.cycles - start) / ctx.cycles_per_us
+    }
+
+    #[test]
+    fn the_fifo_drains_at_the_codec_s_rate_and_the_wav_takes_the_rate_most_frames_played_at() {
+        let codec = headphone::Shared::default();
+        let mut i2s = I2s::new(codec.clone());
+        let mut ctx = Ctx::new(80);
+        i2s.w32(&mut ctx, 0x00, CONTROL_FIFO1_TX);
+        i2s.start_recording();
+        let us = play(&mut i2s, &mut ctx, 4_410);
+        assert!(us.abs_diff(100_000) <= 100, "4,410 frames at 44.1 kHz took {us} us");
+        codec.borrow_mut().set_rate(22_050);
+        i2s.frames_played = 0;
+        let us = play(&mut i2s, &mut ctx, 22_050);
+        assert!(us.abs_diff(1_000_000) <= 100, "22,050 frames at 22.05 kHz took {us} us");
+        assert_eq!(i2s.recording.as_ref().unwrap().len(), 26_460);
+        assert_eq!(i2s.recording_rate(0), 22_050);
+        assert_eq!(i2s.recording_rate(26_000), 22_050);
+        assert_eq!(i2s.recording_wav(0).unwrap()[24..28], 22_050u32.to_le_bytes());
+        // Over only the 44.1 kHz part, more of it played at 44.1 kHz.
+        i2s.recording.as_mut().unwrap().truncate(4_410 + 1_000);
+        assert_eq!(i2s.recording_rate(0), 44_100);
     }
 }

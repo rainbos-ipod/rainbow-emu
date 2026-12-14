@@ -29,7 +29,7 @@ pub const D_WORD_CLOCK: u8 = 1 << 6;
 
 fn word_clock(ctx: &Ctx) -> bool {
     let hz = ctx.cycles_per_us * 1_000_000;
-    ctx.cycles * 2 * crate::devices::i2s::SAMPLE_RATE / hz & 1 != 0
+    ctx.cycles * 2 * crate::devices::headphone::DEFAULT_RATE as u64 / hz & 1 != 0
 }
 
 /// The wheel's two bits through one turn clockwise. Rockbox's table counts
