@@ -192,8 +192,8 @@ because the callback pointer at `0x1081fefc` is still null, calls `0x281b28`. Th
 is not registered yet was not traced. The COP is asleep at `0xa057c` throughout. Nothing touches the BCM2722's window
 at `0x30000000` before the reset.
 
-**Since then.** Ticket 0238 found the cause and added `--model video`; the README's "The Video 5.5G" section
-describes it. The handler at `0x22ec34` belongs to a pin watcher for GPIO A3 (the object at `0x108796f4` names port
+**Since then.** Ticket 0238 found the cause and added `--model video`, and ticket 0239 added the 5G as
+`--model video5g`, the WM8758 and the main menus; the README's "The Video" section describes both. The handler at `0x22ec34` belongs to a pin watcher for GPIO A3 (the object at `0x108796f4` names port
 0, mask `0x08`). At start-up, `0x163ffc` calls each watcher once with its pin's level; A3 read 0, because nothing
 drove it, and the A3 handler resets the player when the pin is low and no listener is registered. Low, it reads
 the PCF50605's clock and passes minute changes on, so A3 looks like the PMU's interrupt line, which is high while
@@ -204,9 +204,12 @@ with the firmware partition at 2048-byte block 63 and a formatted FAT32 data par
 starts the chip, and with the BCM2722 and the DMA controller at `0x60008000` modelled it draws its Language menu
 at 3.4 s of virtual time. The image base needs no model setting: the loader picks the base whose bytes sum to the
 image's checksum. 1.3 also reads the hardware revision only at `sysinfo + 0x84`; `0xb0011` is a retail 5.5G's
-(siggifly's research/17, R).
+(siggifly's research/17, R). The 5G runs the same `osos` at revision `0xb0005` (iPod5.5Firm's `re/search-5g.md`,
+R): 1.3 counts disk blocks of 2048 bytes at revision `0x11` and up and 512 below (`0x2657c8`, V), so each board
+needs its own disk layout. Both reach the main menu and play a testlib tone library through the I2S output.
 
-**What was missing**, in the order the boot will need it (the first three done in 0238):
+**What was missing**, in the order the boot will need it (the first three done in 0238, the codec's headphone gain
+and the 5G's 512-byte disk in 0239):
 
 - Whatever registers that callback: most likely a task or a COP path that has not run yet, or another device the
   firmware polls. Then the rest of the PP5022 differences found on the mini.

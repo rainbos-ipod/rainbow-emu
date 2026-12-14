@@ -24,8 +24,9 @@ const CMD_INTR: u32 = 1 << 30;
 const CMD_RAM_TO_PER: u32 = 1 << 27;
 const STATUS_BUSY: u32 = 1 << 31;
 const STATUS_INTR: u32 = 1 << 30;
-/// 1.3's driver walks two channels here (0x1da214) and four at 0x6000a000.
-const CHANNELS: usize = 2;
+/// 1.3's driver walks two channels here (0x1da214) and four at 0x6000a000;
+/// its start-up code at 0x1244 stops four here.
+const CHANNELS: usize = 4;
 
 /// Virtual time a block takes: one microsecond per 32 bytes, about the
 /// 16-bit host port's rate at a few tens of MHz. A guess; nothing on the
@@ -117,7 +118,7 @@ impl Dev for AhbDma {
         match off {
             0x0000 => self.master,
             0x0004 => self.channels.iter().enumerate().fold(0, |s, (i, c)| s | (c.busy as u32) << (24 + i)),
-            0x1000..=0x103f => {
+            0x1000..=0x107f => {
                 let ch = &mut self.channels[((off - 0x1000) / 0x20) as usize];
                 match off % 0x20 {
                     0x00 => ch.cmd,
@@ -148,7 +149,7 @@ impl Dev for AhbDma {
     fn w32(&mut self, ctx: &mut Ctx, off: u32, val: u32) {
         match off {
             0x0000 => self.master = val,
-            0x1000..=0x103f => {
+            0x1000..=0x107f => {
                 let ch = &mut self.channels[((off - 0x1000) / 0x20) as usize];
                 match off % 0x20 {
                     0x00 => {

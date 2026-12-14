@@ -29,6 +29,12 @@ pub const VIDEO_FIRMWARE: Input = Input {
     what: "your own copy of the Video 5.5G's firmware partition image, Firmware-25.6.3 from iPod_25.1.3.ipsw",
 };
 
+pub const VIDEO5G_FIRMWARE: Input = Input {
+    var: "RAINBOW_VIDEO5G_FIRMWARE",
+    what: "your own copy of the Video 5G's firmware partition image, Firmware-13.6.3 from iPod_13.1.3.ipsw \
+           or the same file, Firmware-20.6.3, from iPod_20.1.3.ipsw",
+};
+
 pub const LIBRARY: Input =
     Input { var: "RAINBOW_LIBRARY", what: "a disk image made with `testlib --tracks 100 --audio`" };
 
