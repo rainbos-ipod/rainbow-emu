@@ -192,7 +192,21 @@ because the callback pointer at `0x1081fefc` is still null, calls `0x281b28`. Th
 is not registered yet was not traced. The COP is asleep at `0xa057c` throughout. Nothing touches the BCM2722's window
 at `0x30000000` before the reset.
 
-**What is missing**, in the order the boot will need it:
+**Since then.** Ticket 0238 found the cause and added `--model video`; the README's "The Video 5.5G" section
+describes it. The handler at `0x22ec34` belongs to a pin watcher for GPIO A3 (the object at `0x108796f4` names port
+0, mask `0x08`). At start-up, `0x163ffc` calls each watcher once with its pin's level; A3 read 0, because nothing
+drove it, and the A3 handler resets the player when the pin is low and no listener is registered. Low, it reads
+the PCF50605's clock and passes minute changes on, so A3 looks like the PMU's interrupt line, which is high while
+no interrupt is pending (V for the code, R for the line's role). With A3 high, 1.3 runs to 0.249 s and resets
+again: its display server cannot create a layer, because the BCM2722's channel table was never found (`0x286ca8`
+returns -1 without touching the chip, then `0x284518` resets). On a blank disk 1.3 never reads `rsrc`. On a disk
+with the firmware partition at 2048-byte block 63 and a formatted FAT32 data partition it uploads `vmcs.bin` and
+starts the chip, and with the BCM2722 and the DMA controller at `0x60008000` modelled it draws its Language menu
+at 3.4 s of virtual time. The image base needs no model setting: the loader picks the base whose bytes sum to the
+image's checksum. 1.3 also reads the hardware revision only at `sysinfo + 0x84`; `0xb0011` is a retail 5.5G's
+(siggifly's research/17, R).
+
+**What was missing**, in the order the boot will need it (the first three done in 0238):
 
 - Whatever registers that callback: most likely a task or a COP path that has not run yet, or another device the
   firmware polls. Then the rest of the PP5022 differences found on the mini.

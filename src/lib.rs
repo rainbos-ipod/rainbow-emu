@@ -8,6 +8,7 @@
 pub mod board;
 pub mod ctx;
 pub mod devices;
+pub mod disk;
 pub mod gdb;
 pub mod hle;
 pub mod png;
@@ -16,8 +17,8 @@ pub mod script;
 pub mod system;
 pub mod wav;
 
-/// The panel as a PNG: in colour on the 4G Color, otherwise scaled from
-/// 2-bit levels to 8-bit grey.
+/// The panel as a PNG: in colour on the 4G Color and the Video, otherwise
+/// scaled from 2-bit levels to 8-bit grey.
 pub fn screenshot_png(sys: &system::System) -> Vec<u8> {
     if let Some((w, h, rgb)) = sys.board.screen_rgb() {
         return png::encode_rgb(w, h, &rgb);
