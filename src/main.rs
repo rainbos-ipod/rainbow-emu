@@ -12,7 +12,10 @@ const USAGE: &str = "\
 usage: rainbow-emu --firmware <file> [options]
 
   --firmware <file>      firmware partition image (e.g. Firmware-4.3.1.1)
-  --disk <file>          raw disk image, held in memory (default: blank)
+  --disk <file>          raw disk image, held in memory (default: blank); on the
+                         Video an empty firmware partition gets --firmware, and on
+                         the 5.5G a disk in 512-byte blocks, such as testlib's, is
+                         rebuilt in 2048-byte ones
   --blank-disk-mib <n>   size of the blank disk (default 64); on the Video the blank
                          disk holds the firmware partition and an empty FAT32
                          volume, and is at least 256
@@ -22,11 +25,12 @@ usage: rainbow-emu --firmware <file> [options]
   --disk-kind <kind>     what the drive reports in IDENTIFY: hdd (a Toshiba
                          MK2004GAL) or flash (an iFlash adapter) (default hdd)
   --model <model>        the iPod: 4g (the 4G mono), mini2g, color (the 4G Color
-                         and Photo) or video (the 5.5G) (default 4g)
+                         and Photo), video (the 5.5G) or video5g (default 4g)
   --board <rev>          the board revision: 0x50013 or 0x50014 on the 4G mono
                          (default 0x50014), 0x7xxxx on the mini 2G (default 0x70000),
-                         0x6xxxx on the 4G Color (default 0x60000), 0xbxxxx on the
-                         Video (default 0xb0011)
+                         0x6xxxx on the 4G Color (default 0x60000), 0xb0011 and up
+                         on the 5.5G (default 0xb0011), below on the 5G (default
+                         0xb0005)
   --policy-flags <n>     sysinfo's PolicyFlags word; bit 0 caps the volume as on EU
                          players (default: left as RAM's fill, which has bit 0 set)
   --power <source>       battery, firewire or usb (default battery)
@@ -172,10 +176,36 @@ fn parse_args() -> Result<Args, String> {
 
 fn run(a: Args) -> Result<(), String> {
     let firmware = std::fs::read(&a.firmware).map_err(|e| format!("{}: {e}", a.firmware))?;
+    if let Some(block) = a.cfg.model.disk_block() {
+        let laid_out = rainbow_emu::hle::sector_size(&firmware);
+        if laid_out != block {
+            eprintln!(
+                "warning: {} is laid out for {laid_out}-byte sectors, and the {}'s disk has {block}-byte blocks",
+                a.firmware,
+                a.cfg.model.name()
+            );
+        }
+    }
     let disk = match &a.disk {
-        Some(p) => std::fs::read(p).map_err(|e| format!("{p}: {e}"))?,
-        None if a.cfg.model == Model::Video => rainbow_emu::disk::video(&firmware, a.blank_mib.max(256) << 20)?,
-        None => vec![0; a.blank_mib << 20],
+        Some(p) => {
+            let disk = std::fs::read(p).map_err(|e| format!("{p}: {e}"))?;
+            match a.cfg.model.disk_block() {
+                Some(block) => {
+                    let (disk, fitted) =
+                        rainbow_emu::disk::for_video(disk, &firmware, block).map_err(|e| format!("{p}: {e}"))?;
+                    if fitted == rainbow_emu::disk::Fitted::Rebuilt && a.write_back {
+                        let model = a.cfg.model.name();
+                        return Err(format!("{p} has 512-byte blocks and the {model} 2048: use --save-disk, not --write-back"));
+                    }
+                    disk
+                }
+                None => disk,
+            }
+        }
+        None => match a.cfg.model.disk_block() {
+            Some(block) => rainbow_emu::disk::video_blocks(&firmware, a.blank_mib.max(256) << 20, block)?,
+            None => vec![0; a.blank_mib << 20],
+        },
     };
     let mut sys = System::new(&a.cfg, &firmware, disk)?;
     sys.ctx.quiet = a.quiet;
@@ -258,7 +288,7 @@ fn run(a: Args) -> Result<(), String> {
     );
     println!("pc: CPU {:#010x}  COP {:#010x}", sys.pc(Core::Cpu), sys.pc(Core::Cop));
     println!("LCD writes: {}", sys.board.lcd_writes());
-    if a.cfg.model == Model::Video {
+    if a.cfg.model.is_video() {
         let c = &sys.board.bcm.counts;
         println!(
             "BCM2722: {} bytes written, {} messages, {} general commands, {} surfaces, {} frames shown, {} commands",

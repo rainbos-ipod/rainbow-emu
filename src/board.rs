@@ -15,6 +15,7 @@ use crate::devices::gpio::{mirror_write, GpioBlock};
 use crate::devices::headphone;
 use crate::devices::i2c::{I2c, Pcf50605};
 use crate::devices::wm8711::Wm8711;
+use crate::devices::wm8758::Wm8758;
 use crate::devices::wm8975::Wm8975;
 use crate::devices::i2s::I2s;
 use crate::devices::ide::Eide;
@@ -49,6 +50,9 @@ pub enum Model {
     Color4g,
     /// The iPod Video 5.5G: a PP5022 with its screen behind a BCM2722.
     Video,
+    /// The iPod Video 5G: the same board as the 5.5G at an earlier
+    /// revision, whose disk has 512-byte blocks.
+    Video5g,
 }
 
 impl Model {
@@ -58,6 +62,7 @@ impl Model {
             "mini2g" | "mini-2g" => Some(Model::Mini2g),
             "color" | "4g-color" | "photo" => Some(Model::Color4g),
             "video" | "video5.5g" | "video-5.5g" => Some(Model::Video),
+            "video5g" | "video-5g" => Some(Model::Video5g),
             _ => None,
         }
     }
@@ -68,6 +73,24 @@ impl Model {
             Model::Mini2g => "mini 2G",
             Model::Color4g => "4G Color",
             Model::Video => "Video 5.5G",
+            Model::Video5g => "Video 5G",
+        }
+    }
+
+    /// Either Video: a BCM2722 for the screen and a WM8758 codec.
+    pub fn is_video(self) -> bool {
+        matches!(self, Model::Video | Model::Video5g)
+    }
+
+    /// The Video's disk block size: 1.3 counts the MBR's entries and its
+    /// firmware partition in 2048-byte blocks when the board revision's low
+    /// half is 0x11 or more (the function at 0x2657c8 returns 4 sectors a
+    /// block there, 1 below), so on the 5.5G, and in 512-byte ones on the 5G.
+    pub fn disk_block(self) -> Option<usize> {
+        match self {
+            Model::Video => Some(crate::disk::VIDEO_BLOCK),
+            Model::Video5g => Some(crate::disk::VIDEO_5G_BLOCK),
+            _ => None,
         }
     }
 
@@ -75,14 +98,14 @@ impl Model {
     pub fn chip_id(self) -> &'static [u8; 8] {
         match self {
             Model::Mono4g | Model::Color4g => b"PP5020D ",
-            Model::Mini2g | Model::Video => b"PP5022C ",
+            Model::Mini2g | Model::Video | Model::Video5g => b"PP5022C ",
         }
     }
 
     /// A PP5022: 128 KiB of fast RAM, the `'IsyS'` tag at its top and the
     /// handshake on bits 22 and 30 of 0x7000003c.
     pub fn pp5022(self) -> bool {
-        matches!(self, Model::Mini2g | Model::Video)
+        matches!(self, Model::Mini2g | Model::Video | Model::Video5g)
     }
 
     pub fn iram_size(self) -> usize {
@@ -103,6 +126,8 @@ impl Model {
             Model::Color4g => 0x0006_0000,
             // A retail 5.5G's, per siggifly/ipod-emulator's research/17.
             Model::Video => 0x000b_0011,
+            // A 5G's, per iPod5.5Firm's re/search-5g.md (a NOR dump).
+            Model::Video5g => 0x000b_0005,
         }
     }
 
@@ -112,7 +137,8 @@ impl Model {
             Model::Mini2g => rev >> 16 == 7,
             Model::Color4g => rev >> 16 == 6,
             // 1.3's switch at 0x2653a4 gives model type 3 for 0xb.
-            Model::Video => rev >> 16 == 0xb,
+            Model::Video => rev >> 16 == 0xb && rev & 0xffff >= 0x11,
+            Model::Video5g => rev >> 16 == 0xb && rev & 0xffff < 0x11,
         }
     }
 
@@ -125,7 +151,7 @@ impl Model {
             Model::Mono4g => None,
             Model::Mini2g => Some((138, 110)),
             Model::Color4g => Some((crate::devices::lcd_color::WIDTH, crate::devices::lcd_color::HEIGHT)),
-            Model::Video => Some((320, 240)),
+            Model::Video | Model::Video5g => Some((320, 240)),
         }
     }
 }
@@ -168,6 +194,11 @@ pub struct Board {
     pub codec: headphone::Shared,
     tv: RegFile,
     pwm: RegFile,
+    /// The Video's block at 0x7000c300, which keeps what is written. 1.3
+    /// steps a level from 0 to 32 through it one step a call (0x266200:
+    /// 0x7f up, 1 down), on boards 0x111600 accepts, so it may be the
+    /// backlight's brightness; nothing is read back but a busy bit.
+    video_c300: RegFile,
     pub usb: Usb,
     unknown: Zero,
     pub trace: Option<Trace>,
@@ -269,8 +300,7 @@ impl Board {
         match model {
             Model::Mono4g | Model::Color4g => i2c.attach(0x1a, Box::new(Wm8975::new(codec.clone()))),
             Model::Mini2g => i2c.attach(0x1a, Box::new(Wm8711::new(codec.clone()))),
-            // The Video's WM8758 is not modelled yet.
-            Model::Video => {}
+            Model::Video | Model::Video5g => i2c.attach(0x1a, Box::new(Wm8758::new(codec.clone()))),
         }
         let mut gpio = [GpioBlock::new("gpio-abcd"), GpioBlock::new("gpio-efgh"), GpioBlock::new("gpio-ijkl")];
         // Hold is active low: high means the switch is off.
@@ -278,7 +308,7 @@ impl Board {
         gpio[0].set_input(GPIO_CHARGING, power == Power::Battery);
         gpio[0].set_input(GPIO_FIREWIRE_POWER, power != Power::Firewire);
         gpio[0].set_input(GPIO_USB_POWER, power == Power::Usb);
-        if model == Model::Video {
+        if model.is_video() {
             gpio[0].set_input(GPIO_VIDEO_PMU_INT, true);
             gpio[2].set_input(GPIO_VIDEO_FIREWIRE_POWER, power != Power::Firewire);
             gpio[2].set_input(GPIO_VIDEO_USB_POWER, power == Power::Usb);
@@ -317,6 +347,7 @@ impl Board {
             codec,
             tv: RegFile::new("tv-out?", 0x100),
             pwm: RegFile::new("pwm", 0x40),
+            video_c300: RegFile::new("video-c300", 0x100),
             usb: Usb::new(),
             unknown: Zero("unknown"),
             trace: None,
@@ -356,7 +387,7 @@ impl Board {
         use crate::devices::{bcm2722, lcd_color};
         match self.model {
             Model::Color4g => Some((lcd_color::WIDTH, lcd_color::HEIGHT, self.lcd_color.render_rgb())),
-            Model::Video => Some((bcm2722::WIDTH, bcm2722::HEIGHT, self.bcm.panel_rgb())),
+            Model::Video | Model::Video5g => Some((bcm2722::WIDTH, bcm2722::HEIGHT, self.bcm.panel_rgb())),
             _ => None,
         }
     }
@@ -385,7 +416,7 @@ impl Board {
     pub fn set_usb_power(&mut self, on: bool) {
         self.gpio[0].set_input(GPIO_USB_POWER, on);
         self.gpio[0].set_input(GPIO_CHARGING, !on);
-        if self.model == Model::Video {
+        if self.model.is_video() {
             self.gpio[2].set_input(GPIO_VIDEO_USB_POWER, on);
         }
     }
@@ -437,9 +468,9 @@ impl Board {
             0x6000_5014..=0x6000_5017 => D(&mut self.rtc, phys - 0x6000_5014),
             0x6000_6000..=0x6000_6fff => D(&mut self.devcon, phys - 0x6000_6000),
             0x6000_7000..=0x6000_7fff => D(&mut self.cpucon, phys - 0x6000_7000),
-            0x6000_8000..=0x6000_9fff if self.model == Model::Video => D(&mut self.video_dma, phys - 0x6000_8000),
+            0x6000_8000..=0x6000_9fff if self.model.is_video() => D(&mut self.video_dma, phys - 0x6000_8000),
             0x6000_8000..=0x6000_9fff => D(&mut self.ahb_dma, phys - 0x6000_8000),
-            0x3000_0000..=0x3007_ffff if self.model == Model::Video => D(&mut self.bcm, phys - 0x3000_0000),
+            0x3000_0000..=0x3007_ffff if self.model.is_video() => D(&mut self.bcm, phys - 0x3000_0000),
             0x6000_a000..=0x6000_bfff => D(&mut self.apb_dma, phys - 0x6000_a000),
             0x6000_c000..=0x6000_cfff => D(&mut self.cachecon, phys - 0x6000_c000),
             0x6000_d000..=0x6000_d07f => D(&mut self.gpio[0], phys - 0x6000_d000),
@@ -460,6 +491,7 @@ impl Board {
             0x7000_a000..=0x7000_a03f => D(&mut self.pwm, phys - 0x7000_a000),
             0x7000_c000..=0x7000_c0ff => D(&mut self.i2c, phys - 0x7000_c000),
             0x7000_c100..=0x7000_c1ff => D(&mut self.opto, phys - 0x7000_c100),
+            0x7000_c300..=0x7000_c3ff if self.model.is_video() => D(&mut self.video_c300, phys - 0x7000_c300),
             0xc300_0000..=0xc300_0fff => D(&mut self.eide, phys - 0xc300_0000),
             0xc500_0000..=0xc500_01ff => D(&mut self.usb, phys - 0xc500_0000),
             0xc600_0000..=0xc600_01ff => D(&mut self.firewire, phys - 0xc600_0000),

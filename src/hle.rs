@@ -68,6 +68,18 @@ pub fn image_data<'a>(fw: &'a [u8], image: &Image) -> Result<&'a [u8], String> {
     at(0x200).ok_or(format!("{name} runs past the end of the file"))
 }
 
+/// The device sector size a firmware partition image is laid out for: the
+/// image base `image_data` finds for `osos`, 0x800 on the 5.5G's 2048-byte
+/// layout and 0x200 everywhere else.
+pub fn sector_size(fw: &[u8]) -> usize {
+    let Ok(images) = parse_firmware(fw) else { return 0x200 };
+    let Some(os) = images.iter().find(|i| &i.name == b"osos") else { return 0x200 };
+    match image_data(fw, os) {
+        Ok(d) if d.as_ptr() as usize - fw.as_ptr() as usize == os.dev_offset as usize + 0x800 => 0x800,
+        _ => 0x200,
+    }
+}
+
 /// Where the loader leaves the `sysinfo` record, and the tag-and-pointer
 /// pair that tells RetailOS where to find it.
 pub const SYSINFO_LOC: u32 = 0x4000_ff18;
@@ -141,7 +153,7 @@ pub fn boot(
     cpu.reg_set(Mode::Irq, reg::SP, 0x4001_7bfc);
 
     let mut sysinfo = sysinfo(board_rev, policy_flags);
-    if board.model == crate::board::Model::Video {
+    if board.model.is_video() {
         video_sysinfo(&mut sysinfo, board_rev);
     }
     let iram = |a: u32| (a - IRAM_BASE) as usize;
