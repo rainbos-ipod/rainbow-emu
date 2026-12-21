@@ -385,7 +385,14 @@ impl Dev for FwLink {
 /// status says the transmitter is empty (`osos+0x13c7b8`), so the port must
 /// take time to send a byte. A byte takes ten bit times at a 1.8432 MHz
 /// clock over 16 times the divisor, which is an assumption; the clock is not
-/// known. Nothing is received.
+/// known.
+///
+/// The first port is the dock connector's serial line, which 2.3's
+/// `SerialAccsryMgr` task (`osos+0x13b600`) sets to divisor 18, 8N1, with
+/// IER 7 and FCR 0x0f (`osos+0x13b720`), and reads from its interrupt handler
+/// (`osos+0x10e384`). A script queues bytes for it to receive with `serial`
+/// or `iap`; they are all ready at once, as if the FIFO had filled. Bytes the
+/// firmware sends are kept in `tx`.
 #[derive(Default)]
 pub struct Uart {
     regs: [u8; 0x10],
@@ -394,21 +401,63 @@ pub struct Uart {
     busy_until: u64,
     /// Bytes sent since reset.
     pub sent: u64,
+    /// Bytes waiting to be received.
+    pub rx: std::collections::VecDeque<u8>,
+    /// Bytes sent and not yet taken by `take_tx`.
+    pub tx: Vec<u8>,
+    /// The transmitter-empty interrupt is pending: set when the holding
+    /// register empties or the interrupt is enabled, cleared by reading IIR
+    /// while it is the reason or by writing a byte.
+    thre_pending: bool,
 }
 
+const UART_IER: u32 = 0x04;
+const UART_IIR: u32 = 0x08;
 const UART_LSR: u32 = 0x14;
 const UART_LCR: u32 = 0x0c;
 const UART_DLAB: u8 = 0x80;
 const UART_CLOCK_HZ: u64 = 1_843_200;
+const IER_RX: u8 = 1;
+const IER_THRE: u8 = 2;
 
 impl Uart {
     fn dlab(&self) -> bool {
         self.regs[(UART_LCR / 4) as usize] & UART_DLAB != 0
     }
 
+    fn ier(&self) -> u8 {
+        self.regs[(UART_IER / 4) as usize]
+    }
+
     fn byte_cycles(&self, ctx: &Ctx) -> u64 {
         let div = self.divisor.max(1) as u64;
         ctx.cycles_per_us * 10 * 16 * div * 1_000_000 / UART_CLOCK_HZ
+    }
+
+    /// Whether the port asks for an interrupt.
+    pub fn irq(&self) -> bool {
+        (self.ier() & IER_RX != 0 && !self.rx.is_empty()) || (self.ier() & IER_THRE != 0 && self.thre_pending)
+    }
+
+    /// Queue bytes to be received.
+    pub fn receive(&mut self, bytes: &[u8]) {
+        self.rx.extend(bytes);
+    }
+
+    /// The bytes sent since the last call.
+    pub fn take_tx(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.tx)
+    }
+
+    fn iir(&mut self) -> u32 {
+        if self.ier() & IER_RX != 0 && !self.rx.is_empty() {
+            0x04
+        } else if self.ier() & IER_THRE != 0 && self.thre_pending {
+            self.thre_pending = false;
+            0x02
+        } else {
+            0x01
+        }
     }
 }
 
@@ -421,9 +470,14 @@ impl Dev for Uart {
         match off {
             0x00 if self.dlab() => self.divisor as u32 & 0xff,
             0x04 if self.dlab() => self.divisor as u32 >> 8,
-            0x00 => 0,
-            // Transmitter empty (bits 5 and 6) once the last byte has gone.
-            UART_LSR => if ctx.cycles >= self.busy_until { 0x60 } else { 0 },
+            0x00 => self.rx.pop_front().unwrap_or(0) as u32,
+            UART_IIR => self.iir(),
+            // Transmitter empty (bits 5 and 6) once the last byte has gone;
+            // data ready (bit 0) while a byte waits.
+            UART_LSR => {
+                let empty = if ctx.cycles >= self.busy_until { 0x60 } else { 0 };
+                empty | !self.rx.is_empty() as u32
+            }
             0x04..=0x3c if off & 3 == 0 => self.regs[(off / 4) as usize] as u32,
             _ => {
                 ctx.unimplemented("pp5002-serial", off, Access::Read);
@@ -439,7 +493,17 @@ impl Dev for Uart {
             0x04 if self.dlab() => self.divisor = (self.divisor & 0x00ff) | (val as u16) << 8,
             0x00 => {
                 self.sent += 1;
+                self.tx.push(val);
+                // The holding register passes the byte to the shift register
+                // at once, so it is empty again straight away.
+                self.thre_pending = true;
                 self.busy_until = self.busy_until.max(ctx.cycles) + self.byte_cycles(ctx);
+            }
+            UART_IER => {
+                if val & IER_THRE != 0 && self.ier() & IER_THRE == 0 {
+                    self.thre_pending = true;
+                }
+                self.regs[(UART_IER / 4) as usize] = val;
             }
             UART_LSR => {}
             0x04..=0x3c if off & 3 == 0 => self.regs[(off / 4) as usize] = val,
@@ -499,6 +563,38 @@ mod tests {
         assert_eq!(read(&mut f, &mut ctx, 0x20) & 0xff, 0);
         write(&mut f, &mut ctx, 0x0c, FW_PHY_RECEIVED);
         assert_eq!(read(&mut f, &mut ctx, 0x0c), 0);
+    }
+
+    #[test]
+    fn received_bytes_raise_data_ready_and_the_interrupt() {
+        let mut ctx = Ctx::new(80);
+        let mut u = Uart::default();
+        u.w32(&mut ctx, UART_IER, 1);
+        assert!(!u.irq());
+        u.receive(&[0xff, 0x55]);
+        assert!(u.irq());
+        assert_eq!(u.r32(&mut ctx, UART_IIR), 0x04);
+        assert_eq!(u.r32(&mut ctx, UART_LSR) & 1, 1);
+        assert_eq!(u.r32(&mut ctx, 0x00), 0xff);
+        assert_eq!(u.r32(&mut ctx, 0x00), 0x55);
+        assert_eq!(u.r32(&mut ctx, UART_LSR) & 1, 0);
+        assert!(!u.irq());
+        assert_eq!(u.r32(&mut ctx, UART_IIR), 0x01);
+    }
+
+    #[test]
+    fn sent_bytes_are_kept_and_raise_the_empty_interrupt_once() {
+        let mut ctx = Ctx::new(80);
+        let mut u = Uart::default();
+        u.w32(&mut ctx, UART_IER, 2);
+        assert_eq!(u.r32(&mut ctx, UART_IIR), 0x02);
+        assert!(!u.irq());
+        u.w32(&mut ctx, 0x00, 0x42);
+        assert!(u.irq());
+        assert_eq!(u.r32(&mut ctx, UART_IIR), 0x02);
+        assert_eq!(u.r32(&mut ctx, UART_IIR), 0x01);
+        assert_eq!(u.take_tx(), vec![0x42]);
+        assert!(u.take_tx().is_empty());
     }
 
     #[test]

@@ -134,6 +134,9 @@ A script has one command per line, and `#` starts a comment. Every command runs 
 | `probe <name>` | Writes the probe's value to `run.log` |
 | `probe-at <addr> <name>` | From here on, writes the probe's value each time `<addr>` is about to execute |
 | `log <text>` | Writes a line to `run.log` |
+| `serial <hex bytes>` | 3G only: queues raw bytes for the dock serial port to receive |
+| `iap <mode> <command> [params]` | 3G only: queues one Apple accessory protocol packet, adding `ff 55`, the length and the checksum |
+| `serial-log` | 3G only: writes the bytes the iPod sent on the dock serial port since the last `serial-log` to `run.log` |
 | `gdb <port>` | Waits for GDB on `127.0.0.1:<port>`; the script goes on when GDB detaches |
 
 Each `run.log` line starts with the step count and the virtual time. A failing command ends the run, and the log
@@ -586,6 +589,12 @@ PP5020 does not have. Names are Rockbox's `pp5002.h` (R); behaviour is what 2.3 
 **The touch wheel.** `turn` steps are quadrature steps, 96 a turn; each reaches the pins on its own, 6 ms apart, so
 2.3 sees every one. 2.3 moves a row every six steps while the wheel keeps moving, and needed eight for the first row
 after a pause in `tests/g3.rs`.
+
+**The dock serial port.** The first serial port is the dock connector's, run by 2.3's `SerialAccsryMgr` task
+(`osos+0x13b600`) at divisor 18, 8N1, on interrupt 4. `serial` and `iap` hand it bytes to receive, all ready at
+once, and `serial-log` shows what 2.3 answered. Mode 4 works end to end: after `iap 00 01 04` the screen shows "OK to
+disconnect.", and `iap 04 00 12` is answered `ff 55 05 04 00 13 01 02 e1`, iPod type 1.2, as the iPodLinux wiki
+reports for a 3G.
 
 **Not modelled, or not known.** USB (2.3 has the address of a USB block at `0xc0005000` but did not touch it in
 these runs, and `usb plug` does nothing on the 3G), the FireWire bus, the piezo's sound, the codec's effect on the sound, the cache. The clock register at `0xc0002400` keeps what

@@ -1,0 +1,32 @@
+probe-define st 0x28420ccc w32
+probe-define mode 0x28420ccd w8
+probe-at 0x10e384 st
+probe-at 0xe1548 st
+probe-at 0xbe2fc mode
+probe-at 0xd7bfc mode
+probe-at 0xd7b34 mode
+wait 3s
+press select
+wait 1s
+screenshot menu.png
+log --- simple remote: play/pause down, then up
+iap 02 00 01
+wait 200ms
+iap 02 00 00
+wait 500ms
+log --- switch to advanced remote (mode 4)
+iap 00 01 04
+wait 1s
+screenshot air.png
+log --- AiR: get iPod type (0x0012)
+iap 04 00 12
+wait 500ms
+serial-log
+log --- AiR: get iPod name (0x0014)
+iap 04 00 14
+wait 500ms
+serial-log
+log --- AiR: time and status (0x001c)
+iap 04 00 1c
+wait 500ms
+serial-log

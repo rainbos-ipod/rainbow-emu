@@ -23,6 +23,10 @@ const IDE_IRQ: u32 = 1;
 const TIMER1_IRQ: u32 = 11;
 const TIMER2_IRQ: u32 = 12;
 const GPIO_IRQ: u32 = 14;
+/// The dock serial port's interrupt (Rockbox's `SER0_IRQ`). 2.3 enables it
+/// by writing 0x10 to the CPU's enable register after setting the port up
+/// (`osos+0x13b75c`; V).
+const SER0_IRQ: u32 = 4;
 /// The I2S output's interrupt (Rockbox's `I2S_IRQ`); 2.3 enables it on the
 /// COP as a FIQ (V).
 const I2S_IRQ: u32 = 5;
@@ -101,7 +105,10 @@ impl Board {
             | (self.timer2.irq as u64) << TIMER2_IRQ
             | (self.pp5002.gpio.irq() as u64) << GPIO_IRQ
             | (self.i2s.pp5002_irq() as u64) << I2S_IRQ;
-        Lines { cpu: shared | (self.mailbox.cpu_irq as u64) << MAILBOX_IRQ, cop: shared }
+        Lines {
+            cpu: shared | (self.mailbox.cpu_irq as u64) << MAILBOX_IRQ | (self.pp5002.serial[0].irq() as u64) << SER0_IRQ,
+            cop: shared,
+        }
     }
 
     /// Makes the 3G wheel's next queued step and schedules the one after.
