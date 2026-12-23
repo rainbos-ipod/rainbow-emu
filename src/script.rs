@@ -47,6 +47,15 @@ pub enum Command {
     /// Record a probe's value every time an address executes from here on.
     ProbeAt { addr: u32, name: String },
     Log(String),
+    /// Queue raw bytes for the 3G's dock serial port to receive.
+    Serial(Vec<u8>),
+    /// Queue one Apple accessory protocol packet for the 3G's dock serial
+    /// port: the bytes given are mode, command and parameters, and the
+    /// 0xff 0x55 header, length and checksum are added.
+    Iap(Vec<u8>),
+    /// Log the bytes the 3G sent on its dock serial port since the last
+    /// `serial-log`.
+    SerialLog,
     /// Stop and wait for GDB on this TCP port; the script goes on when GDB
     /// detaches.
     Gdb(u16),
@@ -176,12 +185,42 @@ fn parse_line(src: &str) -> Result<Command, String> {
             Command::ProbeAt { addr: address(args[0])?, name: args[1].into() }
         }
         "log" => Command::Log(rest.into()),
+        "serial" | "iap" => {
+            if args.is_empty() {
+                return Err(format!("`{word}` needs at least one byte"));
+            }
+            let bytes = args.iter().map(|a| byte(a)).collect::<Result<Vec<u8>, String>>()?;
+            if word == "serial" { Command::Serial(bytes) } else { Command::Iap(iap_packet(&bytes)?) }
+        }
+        "serial-log" => {
+            need(0)?;
+            Command::SerialLog
+        }
         "gdb" => {
             need(1)?;
             Command::Gdb(args[0].parse().map_err(|_| format!("not a port: {}", args[0]))?)
         }
         other => return Err(format!("unknown command `{other}`")),
     })
+}
+
+/// A hex byte, with or without `0x`.
+fn byte(s: &str) -> Result<u8, String> {
+    u8::from_str_radix(s.trim_start_matches("0x"), 16).map_err(|_| format!("not a hex byte: {s}"))
+}
+
+/// Frames mode, command and parameters as an Apple accessory protocol
+/// packet: 0xff 0x55, the length, the bytes and a checksum that makes the
+/// length and bytes sum to 0 modulo 256.
+pub fn iap_packet(body: &[u8]) -> Result<Vec<u8>, String> {
+    if body.len() > 0xff {
+        return Err(format!("an iap packet holds at most 255 bytes, not {}", body.len()));
+    }
+    let mut p = vec![0xff, 0x55, body.len() as u8];
+    p.extend(body);
+    let sum = p[2..].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+    p.push(sum.wrapping_neg());
+    Ok(p)
 }
 
 fn out_file(what: &str, name: &str) -> Result<String, String> {
@@ -289,6 +328,15 @@ codec-log codec.txt
                 (24, Command::CodecLog("codec.txt".into())),
             ]
         );
+    }
+
+    #[test]
+    fn iap_adds_the_header_length_and_checksum() {
+        // Simple remote, play/pause: ff 55 03 02 00 01 fa.
+        assert_eq!(parse("iap 02 00 01").unwrap()[0].cmd, Command::Iap(vec![0xff, 0x55, 3, 2, 0, 1, 0xfa]));
+        assert_eq!(parse("serial 0xff 55").unwrap()[0].cmd, Command::Serial(vec![0xff, 0x55]));
+        assert!(parse("serial zz").is_err());
+        assert!(parse("iap").is_err());
     }
 
     #[test]

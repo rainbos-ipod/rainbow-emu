@@ -71,6 +71,14 @@ impl<'a> Runner<'a> {
         note(&mut self.log, self.sys, text);
     }
 
+    /// The 3G's dock serial port.
+    fn serial_port(&mut self) -> Result<&mut crate::devices::pp5002::Uart, String> {
+        if self.sys.board.model != crate::board::Model::G3 {
+            return Err("`serial`, `iap` and `serial-log` work on the 3G only".into());
+        }
+        Ok(&mut self.sys.board.pp5002.serial[0])
+    }
+
     fn record(&mut self, name: &str, why: &str) -> Result<(), String> {
         record(&mut self.log, self.sys, &self.probes, name, why)
     }
@@ -244,6 +252,14 @@ impl<'a> Runner<'a> {
                 self.probe_at.push((*addr, name.clone()));
             }
             Command::Log(text) => self.note(text),
+            Command::Serial(bytes) | Command::Iap(bytes) => {
+                self.serial_port()?.receive(bytes);
+                self.note(&format!("serial rx {}", hex_bytes(bytes)));
+            }
+            Command::SerialLog => {
+                let tx = self.serial_port()?.take_tx();
+                self.note(&format!("serial tx {}", if tx.is_empty() { "(nothing)".into() } else { hex_bytes(&tx) }));
+            }
             Command::Gdb(port) => {
                 self.note(&format!("gdb waiting on port {port}"));
                 let gdb = self.gdb.as_mut().ok_or("this runner has no GDB server")?;
@@ -262,6 +278,10 @@ impl<'a> Runner<'a> {
         }
         Ok(())
     }
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
 }
 
 fn note(log: &mut String, sys: &System, text: &str) {
