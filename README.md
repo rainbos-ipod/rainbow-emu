@@ -582,7 +582,7 @@ PP5020 does not have. Names are Rockbox's `pp5002.h` (R); behaviour is what 2.3 
 | LCD bridge and HD66753 | `0xc0001000` | The PP5020's. 2.3 draws in columns 0 to 159 and rows 0 to 127, which screenshots keep |
 | I2S output | `0xc0002400` | A 16-slot FIFO, one sample a slot in the high half of the word, at 44.1 kHz; the interrupt when at most a quarter full, which 2.3 takes as a FIQ on the COP |
 | IDE controller and drive | `0xc0003000` | The PP5020's, with `IDE_CFG_STATUS` at `+0x24`: bit 6 always set, bit 4 the drive's interrupt. SET MULTIPLE MODE ends with an interrupt, which 2.3 waits for |
-| Serial ports | `0xc0006000`, `0xc0006040` | 16550-style. 2.3 clicks the piezo by writing `0xaa` to the second while the transmitter is empty, so each byte takes ten bit times at an assumed 1.8432 MHz clock |
+| Serial ports | `0xc0006000`, `0xc0006040` | 16550-style. Their clock is 24 MHz going by the boot ROM's table of divisors, not by a measurement. 2.3 clicks the piezo by writing `0xaa` to the second while the transmitter is empty, so each byte takes ten bit times |
 | I2C with PCF50605 and WM8731 | `0xc0008000` | The PP5020's controller with `+0x20` to `+0x3c` kept. The WM8731 is the WM8711 model |
 | FireWire link | `0x30000000` | Byte registers a half-word apart. A PHY register read finishes at once with 0, as with no cable |
 

@@ -383,9 +383,13 @@ impl Dev for FwLink {
 /// 0xc0006040, registers 4 bytes apart. 2.3 plays its clicks through the
 /// second: it sets a divisor of 100 or 160 and writes 0xaa while the line
 /// status says the transmitter is empty (`osos+0x13c7b8`), so the port must
-/// take time to send a byte. A byte takes ten bit times at a 1.8432 MHz
-/// clock over 16 times the divisor, which is an assumption; the clock is not
-/// known.
+/// take time to send a byte. A byte takes ten bit times of 16 times the
+/// divisor.
+///
+/// Their clock is 24 MHz. The boot ROM in 2.3's updater has a table of
+/// divisors for it (ROM 0x13a40; V): 625 for 2400 baud, 156 for 9600, 78 for
+/// 19200, 39 for 38400 and 26 for 57600. iPodLinux's 3G serial driver also
+/// takes it as 24 MHz (R). It has not been measured on a 3G.
 ///
 /// The first port is the dock connector's serial line, which 2.3's
 /// `SerialAccsryMgr` task (`osos+0x13b600`) sets to divisor 18, 8N1, with
@@ -416,7 +420,7 @@ const UART_IIR: u32 = 0x08;
 const UART_LSR: u32 = 0x14;
 const UART_LCR: u32 = 0x0c;
 const UART_DLAB: u8 = 0x80;
-const UART_CLOCK_HZ: u64 = 1_843_200;
+const UART_CLOCK_HZ: u64 = 24_000_000;
 const IER_RX: u8 = 1;
 const IER_THRE: u8 = 2;
 
@@ -607,10 +611,10 @@ mod tests {
         assert_eq!(u.r32(&mut ctx, UART_LSR), 0x60);
         u.w32(&mut ctx, 0x00, 0xaa);
         assert_eq!(u.r32(&mut ctx, UART_LSR), 0);
-        // 10 bits at 1,843,200 / 1,600 baud: 8,680 us.
-        ctx.cycles = 8_680 * 80;
+        // 10 bits at 24,000,000 / 1,600 baud: 666.7 us.
+        ctx.cycles = 666 * 80;
         assert_eq!(u.r32(&mut ctx, UART_LSR), 0);
-        ctx.cycles = 8_681 * 80;
+        ctx.cycles = 667 * 80;
         assert_eq!(u.r32(&mut ctx, UART_LSR), 0x60);
     }
 
